@@ -152,7 +152,7 @@ const DEFAULT_LEAVE_RATIOS = {
 // 工资口径、外币、已工作天数小数位等属于全局展示偏好，不随某一段工作单独保存
 const JOB_HISTORY_KEY = 'qianxwk_job_history';
 const JOB_FIELDS = [
-  'monthlySalary', 'salaryHistory', 'hourlySalaryHistory',
+  'monthlySalary', 'salaryHistory', 'hourlySalaryHistory', 'allowances',
   'socialBase', 'fundBase', 'pensionRate', 'medicalRate', 'unemploymentRate', 'fundRate', 'medicalExtra',
   'specialChild', 'specialBaby', 'specialEducation', 'specialLoan', 'specialRent', 'specialElder',
   'hireDate', 'probationMonths', 'regularDate', 'probationRatio',
@@ -174,7 +174,10 @@ let allowances = [];             // { id, month: 'YYYY-MM', name, amount, taxabl
 let allowanceMonth = currentMonthKey(); // 补贴录入当前查看的月份
 let allowanceTaxableDraft = true;       // 新增补贴是否计税，默认计税
 let allowanceRepeatDraft = true;        // 新增补贴是否从下月起每月同步，默认同步
-let monthPickerTarget = 'ledger';       // 月份快速选择回填目标：ledger / allowance / leave
+let jobAllowanceMonth = currentMonthKey(); // 历史工作补贴当前查看的月份
+let jobAllowanceTaxableDraft = true;       // 历史工作新增补贴是否计税
+let jobAllowanceRepeatDraft = true;        // 历史工作新增补贴是否同步下月
+let monthPickerTarget = 'ledger';       // 月份快速选择回填目标：ledger / allowance / jobAllowance / leave
 
 // ============ 持久化 ============
 function load() {
@@ -212,6 +215,8 @@ function load() {
   if (!Array.isArray(jobHistory)) jobHistory = [];
   normalizeJobHistory();
   allowances = normalizeAllowances(allowances);
+  // 旧历史工作没有独立补贴字段时，把全局补贴按工作时段迁入，保持升级前后的统计一致
+  migrateHistoryAllowances();
   // 兼容旧版「整天/小数」开关：小数 -> 1 位，其余（整天/未设置）-> 0 位
   if (settings.workedDaysDecimals === undefined) {
     settings.workedDaysDecimals = settings.workedDaysMode === 'decimal' ? 1 : 0;
@@ -327,6 +332,8 @@ function normalizeJobHistory() {
       job.name = typeof o.name === 'string' ? o.name : '';
       job.endDate = typeof o.endDate === 'string' ? o.endDate : '';
       if (!Array.isArray(job.customWorkDates)) job.customWorkDates = [];
+      // 已有独立补贴的历史工作做一次规范化；缺失的留到全局补贴迁移时再补
+      if (Array.isArray(job.allowances)) job.allowances = normalizeAllowances(job.allowances);
       // 历史工作都已是既定经历，没有调薪记录时按入职日期补一条初始记录
       seedSalaryHistory(job);
       return job;
@@ -2004,6 +2011,179 @@ function deleteAllowance(id) {
   updateAll();
 }
 
+// ---------- 历史工作：收入补贴 ----------
+// 补贴保存在每段工作自己的 allowances 中，与当前工作的全局补贴互不影响
+function jobAllowanceList() {
+  return jobModalDraft && Array.isArray(jobModalDraft.allowances) ? jobModalDraft.allowances : [];
+}
+
+// 历史工作补贴可选的月份范围：入职月 ~ min(离职月, 当前月)
+function jobAllowanceMonthLimits() {
+  const job = jobModalDraft;
+  const hire = job ? parseDateKey(job.hireDate || '') : null;
+  const end = job ? parseDateKey(job.endDate || '') : null;
+  const current = currentMonthKey();
+  let max = end ? monthKeyOf(end) : current;
+  if (max > current) max = current;
+  return { min: hire ? monthKeyOf(hire) : '', max };
+}
+
+// 补贴月份不能早于入职、晚于离职或未来
+function validateJobAllowanceMonth(monthKey) {
+  const limits = jobAllowanceMonthLimits();
+  if (limits.min && monthKey < limits.min) {
+    showToast('补贴只能从入职月份开始');
+    return false;
+  }
+  if (monthKey > limits.max) {
+    const end = jobModalDraft ? parseDateKey(jobModalDraft.endDate || '') : null;
+    showToast(end && limits.max === monthKeyOf(end) ? '同步补贴只到离职月份' : '补贴只能录入到当前月份');
+    return false;
+  }
+  return true;
+}
+
+function syncJobAllowanceFormUI() {
+  document.querySelectorAll('#hjAllowanceTaxable .seg-btn').forEach(b => {
+    b.classList.toggle('active', (b.dataset.taxable === 'on') === jobAllowanceTaxableDraft);
+  });
+  document.querySelectorAll('#hjAllowanceRepeat .seg-btn').forEach(b => {
+    b.classList.toggle('active', (b.dataset.repeat === 'on') === jobAllowanceRepeatDraft);
+  });
+}
+
+function selectJobAllowanceTaxable(on) {
+  jobAllowanceTaxableDraft = !!on;
+  syncJobAllowanceFormUI();
+}
+
+function selectJobAllowanceRepeat(on) {
+  jobAllowanceRepeatDraft = !!on;
+  syncJobAllowanceFormUI();
+}
+
+function shiftJobAllowanceMonth(delta) {
+  const [y, m] = (jobAllowanceMonth || currentMonthKey()).split('-').map(Number);
+  const next = monthKeyOf(new Date(y, m - 1 + delta, 1));
+  if (!validateJobAllowanceMonth(next)) return;
+  jobAllowanceMonth = next;
+  renderJobAllowance();
+}
+
+function jumpJobAllowanceMonth(monthKey) {
+  if (!/^\d{4}-\d{2}$/.test(monthKey || '')) return;
+  if (!validateJobAllowanceMonth(monthKey)) return;
+  jobAllowanceMonth = monthKey;
+  renderJobAllowance();
+}
+
+function openJobAllowanceMonthPicker() {
+  monthPickerTarget = 'jobAllowance';
+  openMonthPickerFor(jobAllowanceMonth);
+}
+
+function renderJobAllowance() {
+  const label = document.getElementById('hjAllowanceMonthLabel');
+  if (!label || !jobModalDraft) return;
+  if (!/^\d{4}-\d{2}$/.test(jobAllowanceMonth || '')) jobAllowanceMonth = currentMonthKey();
+  // 工作的入职 / 离职日期变化后，把查看月份收回到有效区间
+  const limits = jobAllowanceMonthLimits();
+  if (limits.min && jobAllowanceMonth < limits.min) jobAllowanceMonth = limits.min;
+  if (jobAllowanceMonth > limits.max) jobAllowanceMonth = limits.max;
+  const [y, m] = jobAllowanceMonth.split('-').map(Number);
+  label.textContent = `${y} 年 ${m} 月`;
+  const nextBtn = document.getElementById('hjAllowanceNextMonthBtn');
+  if (nextBtn) nextBtn.disabled = jobAllowanceMonth >= limits.max;
+  const prevBtn = document.getElementById('hjAllowancePrevMonthBtn');
+  if (prevBtn) prevBtn.disabled = !!limits.min && jobAllowanceMonth <= limits.min;
+  syncJobAllowanceFormUI();
+
+  const rows = jobAllowanceList().filter(a => allowanceAppliesTo(a, jobAllowanceMonth));
+  const totalEl = document.getElementById('hjAllowanceTotal');
+  const listEl = document.getElementById('hjAllowanceList');
+  const total = rows.reduce((sum, a) => sum + a.amount, 0);
+  if (totalEl) {
+    totalEl.textContent = `本月补贴合计 ${formatMoney(total)}`;
+    totalEl.style.display = rows.length ? '' : 'none';
+  }
+  if (!listEl) return;
+  if (!rows.length) {
+    listEl.innerHTML = '<div class="allowance-empty">本月还没有补贴，填一笔加上</div>';
+    return;
+  }
+  listEl.innerHTML = rows.map(a => {
+    const meta = `计入应发工资 · ${a.taxable ? '参与个税测算' : '不计税'}` +
+      (a.repeat ? ' · 每月同步' : '');
+    const stopBtn = a.repeat
+      ? `<button type="button" class="allowance-stop" onclick="stopJobAllowanceSync('${a.id}')" title="从当前查看月份起停止同步">停止同步</button>`
+      : '';
+    const delTitle = a.repeat ? '删除（含后续同步）' : '删除';
+    return `
+    <div class="overtime-item allowance-item">
+      <button class="overtime-del" onclick="deleteJobAllowance('${a.id}')" title="${delTitle}">×</button>
+      <div>
+        <div class="overtime-date">${escapeLedgerText(a.name)}</div>
+        <div class="overtime-meta">${meta}${stopBtn}</div>
+      </div>
+      <div class="overtime-amount">${formatMoney(a.amount)}</div>
+    </div>`;
+  }).join('');
+}
+
+function addJobAllowance() {
+  if (!jobModalDraft) return;
+  if (!validateJobAllowanceMonth(jobAllowanceMonth)) return;
+  const nameEl = document.getElementById('hjAllowanceName');
+  const amountEl = document.getElementById('hjAllowanceAmount');
+  if (!amountEl) return;
+  const amount = Math.max(0, parseFloat(amountEl.value) || 0);
+  if (!(amount > 0)) {
+    showToast('请填写补贴金额');
+    amountEl.focus();
+    return;
+  }
+  const name = ((nameEl && nameEl.value) || '').trim().slice(0, 12) || '补贴';
+  const repeat = jobAllowanceRepeatDraft;
+  jobModalDraft.allowances = jobAllowanceList().concat([{
+    id: newAllowanceId(),
+    month: jobAllowanceMonth,
+    name,
+    amount: Math.round(amount * 100) / 100,
+    taxable: jobAllowanceTaxableDraft,
+    repeat,
+    endMonth: ''
+  }]);
+  if (nameEl) nameEl.value = '';
+  amountEl.value = '';
+  jobAllowanceTaxableDraft = true;
+  jobAllowanceRepeatDraft = true;
+  renderJobAllowance();
+  showToast(repeat ? '补贴已添加，下月起每月同步' : '补贴已添加');
+}
+
+// 停止同步：从当前查看的月份起不再生效，之前的月份保留
+function stopJobAllowanceSync(id) {
+  if (!jobModalDraft) return;
+  const list = jobAllowanceList();
+  const item = list.find(a => a.id === id);
+  if (!item || !item.repeat) return;
+  const [y, m] = jobAllowanceMonth.split('-').map(Number);
+  const endMonth = monthKeyOf(new Date(y, m - 2, 1));
+  if (endMonth < item.month) {
+    jobModalDraft.allowances = list.filter(a => a.id !== id);
+  } else {
+    item.endMonth = endMonth;
+  }
+  renderJobAllowance();
+  showToast('已停止同步');
+}
+
+function deleteJobAllowance(id) {
+  if (!jobModalDraft) return;
+  jobModalDraft.allowances = jobAllowanceList().filter(a => a.id !== id);
+  renderJobAllowance();
+}
+
 // ============ 历史工作弹窗 ============
 // 历史工作录入弹窗：字段与当前工作保持一致，并额外提供离职日期
 function setJobModalSeg(containerId, attr, value) {
@@ -2150,6 +2330,15 @@ function fillJobHistoryModal(job) {
   // 已有调薪记录时，主薪资 / 基数展示当前计算方式最新的一条
   normalizeSalaryHistory(job);
   syncLatestSalaryFields(job);
+  // 收入补贴：历史工作使用自己的记录，默认定位到离职月（不超过当前月）
+  job.allowances = normalizeAllowances(job.allowances || []);
+  const allowanceRef = parseDateKey(job.endDate || '') || new Date();
+  const allowanceLimits = jobAllowanceMonthLimits();
+  jobAllowanceMonth = monthKeyOf(allowanceRef);
+  if (allowanceLimits.min && jobAllowanceMonth < allowanceLimits.min) jobAllowanceMonth = allowanceLimits.min;
+  if (jobAllowanceMonth > allowanceLimits.max) jobAllowanceMonth = allowanceLimits.max;
+  jobAllowanceTaxableDraft = true;
+  jobAllowanceRepeatDraft = true;
   set('hjName', job.name || '');
   set('hjHireDate', formatDateSlash(job.hireDate || ''));
   set('hjEndDate', formatDateSlash(job.endDate || ''));
@@ -2179,6 +2368,7 @@ function fillJobHistoryModal(job) {
   updateJobModalWorkDays();
   updateJobModalCommuteUI();
   renderJobSalaryRecords();
+  renderJobAllowance();
 }
 
 // 从弹窗读取历史工作
@@ -2316,6 +2506,7 @@ function addHistoryJob() {
   draft.regularDate = '';
   draft.salaryHistory = [];
   draft.hourlySalaryHistory = [];
+  draft.allowances = [];
   openJobHistoryModal(draft, true);
 }
 
@@ -2344,6 +2535,8 @@ async function archiveCurrentJob() {
   job.id = newJobId();
   job.name = settings.companyName || '';
   job.endDate = today;
+  // 归档时把这段工作期间内生效的补贴一并快照到历史工作
+  job.allowances = allowancesForJobPeriod(job.hireDate, today);
   jobHistory.push(job);
   saveJobHistory();
 
@@ -2375,6 +2568,7 @@ function editHistoryJob(id) {
     customWorkCalendars: JSON.parse(JSON.stringify(job.customWorkCalendars || {})),
     salaryHistory: JSON.parse(JSON.stringify(job.salaryHistory || [])),
     hourlySalaryHistory: JSON.parse(JSON.stringify(job.hourlySalaryHistory || [])),
+    allowances: JSON.parse(JSON.stringify(job.allowances || [])),
     tieredRateTiers: (job.tieredRateTiers || []).map(t => ({ ...t }))
   }, false);
 }
@@ -2474,18 +2668,64 @@ function allowanceAppliesTo(a, monthKey) {
   return !a.endMonth || monthKey <= a.endMonth;
 }
 
-function allowancesOfMonth(monthKey) {
-  return allowances.filter(a => allowanceAppliesTo(a, monthKey));
+// 收集某段工作期间内生效的全局补贴（用于归档与老数据迁移）
+function allowancesForJobPeriod(hireKey, endKey) {
+  const hire = parseDateKey(hireKey || '');
+  const end = parseDateKey(endKey || '') || new Date();
+  if (!hire) return [];
+  const picked = new Map();
+  const start = new Date(hire.getFullYear(), hire.getMonth(), 1);
+  const last = new Date(end.getFullYear(), end.getMonth(), 1);
+  for (let d = new Date(start); d <= last; d.setMonth(d.getMonth() + 1)) {
+    const mk = monthKeyOf(d);
+    allowances.forEach(a => {
+      if (allowanceAppliesTo(a, mk) && !picked.has(a.id)) picked.set(a.id, { ...a });
+    });
+  }
+  return normalizeAllowances([...picked.values()]);
+}
+
+// 旧历史工作没有补贴字段时，把全局补贴里属于该工作时段的记录迁入；
+// 之后每段工作的补贴各自独立维护，不再共用全局补贴
+function migrateHistoryAllowances() {
+  jobHistory.forEach(job => {
+    if (Array.isArray(job.allowances)) return;
+    job.allowances = allowancesForJobPeriod(job.hireDate, job.endDate);
+  });
+}
+
+// 当前工作使用设置页录入的全局补贴；历史工作使用自己保存的补贴记录
+function allowancesSourceOf(job) {
+  const cfg = job || settings;
+  if (cfg === settings) return allowances;
+  return Array.isArray(cfg.allowances) ? cfg.allowances : [];
+}
+
+// 历史工作的补贴只在任职月份内生效：同步补贴不会延续到离职之后，也不会早于入职
+function allowanceMonthInJobRange(job, monthKey) {
+  const cfg = job || settings;
+  if (cfg === settings) return true;
+  const hire = parseDateKey(cfg.hireDate || '');
+  const end = parseDateKey(cfg.endDate || '');
+  if (hire && monthKey < monthKeyOf(hire)) return false;
+  if (end && monthKey > monthKeyOf(end)) return false;
+  return true;
+}
+
+function allowancesOfMonth(monthKey, job) {
+  const cfg = job || settings;
+  if (!allowanceMonthInJobRange(cfg, monthKey)) return [];
+  return allowancesSourceOf(cfg).filter(a => allowanceAppliesTo(a, monthKey));
 }
 
 // 某月补贴合计（税前收入，计入应发工资）
-function allowanceTotalOfMonth(monthKey) {
-  return allowancesOfMonth(monthKey).reduce((sum, a) => sum + a.amount, 0);
+function allowanceTotalOfMonth(monthKey, job) {
+  return allowancesOfMonth(monthKey, job).reduce((sum, a) => sum + a.amount, 0);
 }
 
 // 某月计税补贴合计（不计税的补贴只计入收入，不并入个税应纳税所得额）
-function allowanceTaxableTotalOfMonth(monthKey) {
-  return allowancesOfMonth(monthKey).reduce((sum, a) => sum + (a.taxable ? a.amount : 0), 0);
+function allowanceTaxableTotalOfMonth(monthKey, job) {
+  return allowancesOfMonth(monthKey, job).reduce((sum, a) => sum + (a.taxable ? a.amount : 0), 0);
 }
 
 // 以入职时间为起点生成当年的逐月明细：入职前不计收入，转正前按试用期比例计薪，
@@ -2545,8 +2785,8 @@ function buildMonthlySchedule(o, job, year) {
     basePay *= leaveFactor;
     // 当月补贴计入应发工资；只有计税补贴参与个税，五险一金缴费基数仍按月薪计算
     const monthKey = `${year}-${String(m + 1).padStart(2, '0')}`;
-    const allowance = allowanceTotalOfMonth(monthKey);
-    const taxableAllowance = allowanceTaxableTotalOfMonth(monthKey);
+    const allowance = allowanceTotalOfMonth(monthKey, cfg);
+    const taxableAllowance = allowanceTaxableTotalOfMonth(monthKey, cfg);
     const gross = basePay + allowance;
     const ins = calcMonthlyInsurance(gross, monthOpts, monthPay);
     const taxable = basePay + taxableAllowance - ins.insurance - special - IIT_THRESHOLD_MONTHLY;
@@ -2647,7 +2887,7 @@ function monthlyScheduleRow(cfg, year, month) {
 function monthlyIncomeOf(cfg, date, grossOnly) {
   const year = date.getFullYear();
   const month = date.getMonth();
-  const allowance = allowanceTotalOfMonth(monthKeyOf(new Date(year, month, 1)));
+  const allowance = allowanceTotalOfMonth(monthKeyOf(new Date(year, month, 1)), cfg);
   // 基准薪资取该月适用的调薪记录（月内调薪按工作日拆分）
   const base = monthBasePayOf(cfg, year, month);
   // 税前口径：试用期折算 × 请假扣薪系数（逐月明细里的税后已达同样处理）
@@ -3926,7 +4166,7 @@ function hourlyForJobAtDate(job, date, grossOnly) {
 
   const workDays = Math.max(1, countWorkdaysInMonthFor(date.getFullYear(), date.getMonth(), cfg));
   const monthlyHours = getAvgPaidDailyHours(cfg) * workDays;
-  const allowance = allowanceTotalOfMonth(monthKeyOf(new Date(date.getFullYear(), date.getMonth(), 1)));
+  const allowance = allowanceTotalOfMonth(monthKeyOf(new Date(date.getFullYear(), date.getMonth(), 1)), cfg);
   if (mode !== 'gross') {
     // 税后口径：取逐月明细中当月到手（含补贴与个税），再折回时薪
     const row = monthlyScheduleRow(cfg, date.getFullYear(), date.getMonth());
@@ -7305,30 +7545,35 @@ function renderLedgerMonthPicker() {
   if (!yearEl || !gridEl) return;
   yearEl.textContent = ledgerPickerYear + ' 年';
   const current = currentMonthKey();
-  const isAllowance = monthPickerTarget === 'allowance';
-  const active = isAllowance
-    ? allowanceMonth
-    : (monthPickerTarget === 'leave' ? leaveRecordMonth : ledgerMonth);
+  const isAllowance = monthPickerTarget === 'allowance' || monthPickerTarget === 'jobAllowance';
+  const jobLimits = monthPickerTarget === 'jobAllowance' ? jobAllowanceMonthLimits() : null;
+  const active = monthPickerTarget === 'jobAllowance'
+    ? jobAllowanceMonth
+    : (monthPickerTarget === 'allowance'
+      ? allowanceMonth
+      : (monthPickerTarget === 'leave' ? leaveRecordMonth : ledgerMonth));
   let html = '';
   for (let m = 1; m <= 12; m++) {
     const key = `${ledgerPickerYear}-${String(m).padStart(2, '0')}`;
     const cls = ['month-picker-item'];
     if (key === active) cls.push('active');
     if (key === current) cls.push('today');
-    // 补贴不允许选择未来月份
+    // 补贴不允许选择未来月份；历史工作还限制在入职 ~ 离职月份之间
     const future = isAllowance && isFutureMonth(key);
-    html += `<button type="button" class="${cls.join(' ')}"${future ? ' disabled' : ''} onclick="pickLedgerMonth('${key}')">${m} 月</button>`;
+    const outOfJob = !!jobLimits && ((jobLimits.min && key < jobLimits.min) || key > jobLimits.max);
+    html += `<button type="button" class="${cls.join(' ')}"${(future || outOfJob) ? ' disabled' : ''} onclick="pickLedgerMonth('${key}')">${m} 月</button>`;
   }
   gridEl.innerHTML = html;
 }
 
 function pickLedgerMonth(monthKey) {
-  if (monthPickerTarget === 'allowance' && isFutureMonth(monthKey)) {
+  if ((monthPickerTarget === 'allowance' || monthPickerTarget === 'jobAllowance') && isFutureMonth(monthKey)) {
     showToast('补贴只能录入到当前月份');
     return;
   }
   closeLedgerMonthModal();
   if (monthPickerTarget === 'allowance') jumpAllowanceMonth(monthKey);
+  else if (monthPickerTarget === 'jobAllowance') jumpJobAllowanceMonth(monthKey);
   else if (monthPickerTarget === 'leave') jumpLeaveMonth(monthKey);
   else jumpLedgerMonth(monthKey);
 }
