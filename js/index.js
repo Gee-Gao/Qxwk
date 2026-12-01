@@ -87,6 +87,7 @@ let paidLeaveStart = null;
 let overtimeRecords = [];  // 加班记录
 let overtimeUnit = 'hour'; // 录入时长单位：hour 小时 / day 天
 let overtimeRateMode = '1.5'; // 录入倍率档位：'1.5' | '2' | '3' | 'custom'
+let overtimeJobId = 'main'; // 加班记在哪份工作：main 主业 / 副业 id
 let ledgerRecords = [];       // 记账记录
 let ledgerCategories = [];    // 自定义记账项目
 let ledgerMonth = '';         // 记账/统计页当前月份（YYYY-MM）
@@ -167,6 +168,24 @@ let jobHistory = [];      // 历史工作列表（每项含 name / endDate / id 
 let jobModalDraft = null; // 历史工作弹窗中正在编辑的草稿
 let jobModalIsNew = false; // 当前弹窗是否为新增
 
+// ============ 副业（与主业并行） ============
+// 副业只按到手时薪累加，不参与个税、社保、调薪与历史统计
+const SIDE_JOB_KEY = 'qianxwk_side_jobs';
+const SIDE_JOB_DEFAULTS = {
+  startTime: '19:00',
+  endTime: '22:00',
+  workDayMode: 'double',
+  workdays: [1, 2, 3, 4, 5],
+  bigSmallWeekType: 'big'
+};
+let sideJobs = [];             // 副业列表：{ id, name, hourlyRate, workDayMode, workdays, bigSmallWeekType, bigSmallWeekStart, startTime, endTime }
+let sideJobDraftWorkdays = [];   // 自定义休息制度下未使用日历时的兜底星期（0=周日）
+let sideJobDraftCalendars = {};  // 副业草稿的自定义上班日历：{ 'YYYY-MM': ['YYYY-MM-DD', ...] }
+let sideJobDraftWorkMode = 'double';   // 副业休息制度：double / single / bigsmall / custom
+let sideJobDraftBigSmallType = 'big';  // 大小周基准周类型：big 双休周 / small 单休周
+let activeJobEditor = 'main';    // 参数区当前展示：main 主工作 / side 副业
+let activeSideJobId = '';        // 副业参数区正在编辑的副业 id，空表示新增
+
 // ============ 每月补贴 ============
 // 补贴按月录入，作为税前收入计入应发工资，并参与个税测算
 const ALLOWANCE_KEY = 'qianxwk_allowances';
@@ -192,6 +211,7 @@ function load() {
     ledgerCategories = JSON.parse(localStorage.getItem('qianxwk_ledger_categories')) || [];
     ledgerRecurring = JSON.parse(localStorage.getItem(LEDGER_RECURRING_KEY)) || [];
     jobHistory = JSON.parse(localStorage.getItem(JOB_HISTORY_KEY)) || [];
+    sideJobs = JSON.parse(localStorage.getItem(SIDE_JOB_KEY)) || [];
     allowances = JSON.parse(localStorage.getItem(ALLOWANCE_KEY)) || [];
     leaveRecords = JSON.parse(localStorage.getItem(LEAVE_RECORD_KEY)) || [];
   } catch(e) {
@@ -203,6 +223,7 @@ function load() {
     ledgerCategories = [];
     ledgerRecurring = [];
     jobHistory = [];
+    sideJobs = [];
     allowances = [];
     leaveRecords = [];
   }
@@ -213,7 +234,9 @@ function load() {
   ledgerPricingRules = clonePricingPresets();
   normalizeLedgerRecurring();
   if (!Array.isArray(jobHistory)) jobHistory = [];
+  if (!Array.isArray(sideJobs)) sideJobs = [];
   normalizeJobHistory();
+  normalizeSideJobs();
   allowances = normalizeAllowances(allowances);
   // 旧历史工作没有独立补贴字段时，把全局补贴按工作时段迁入，保持升级前后的统计一致
   migrateHistoryAllowances();
@@ -342,6 +365,89 @@ function normalizeJobHistory() {
 
 function saveJobHistory() {
   try { localStorage.setItem(JOB_HISTORY_KEY, JSON.stringify(jobHistory)); } catch (e) { /* 写入失败不影响使用 */ }
+}
+
+// ---------- 副业 ----------
+function newSideJobId() {
+  return 'side_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+}
+
+// 副业数据规范化：过滤非法日期、补齐时间默认值
+function normalizeSideJobs() {
+  sideJobs = sideJobs
+    .filter(o => o && typeof o === 'object')
+    .map(o => {
+      const days = Array.isArray(o.workdays)
+        ? [...new Set(o.workdays.map(d => parseInt(d, 10)).filter(d => d >= 0 && d <= 6))]
+        : [];
+      // 旧数据没有休息制度时按自定义处理，保留原有星期选择
+      const mode = ['double', 'single', 'bigsmall', 'custom'].includes(o.workDayMode)
+        ? o.workDayMode
+        : 'custom';
+      let workdays = days;
+      if (mode === 'double') workdays = [1, 2, 3, 4, 5];
+      else if (mode === 'single') workdays = [1, 2, 3, 4, 5, 6];
+      else if (!workdays.length) workdays = [...SIDE_JOB_DEFAULTS.workdays];
+      const bsStart = parseDateKey(o.bigSmallWeekStart || '');
+      // 自定义日历按月留存：过滤非法月份与日期，只保留当月记录
+      const calendars = {};
+      if (o.customWorkCalendars && typeof o.customWorkCalendars === 'object') {
+        Object.keys(o.customWorkCalendars).forEach(mk => {
+          if (!/^\d{4}-\d{2}$/.test(mk)) return;
+          const list = Array.isArray(o.customWorkCalendars[mk]) ? o.customWorkCalendars[mk] : [];
+          const valid = [...new Set(list.filter(k => typeof k === 'string' && k.slice(0, 7) === mk))].sort();
+          if (valid.length) calendars[mk] = valid;
+        });
+      }
+      return {
+        id: typeof o.id === 'string' && o.id ? o.id : newSideJobId(),
+        name: typeof o.name === 'string' ? o.name : '',
+        hourlyRate: Math.max(0, parseFloat(o.hourlyRate) || 0),
+        workDayMode: mode,
+        workdays: workdays.slice().sort((a, b) => a - b),
+        customWorkCalendars: calendars,
+        bigSmallWeekType: o.bigSmallWeekType === 'small' ? 'small' : 'big',
+        bigSmallWeekStart: bsStart ? fmtDateKey(bsStart) : '',
+        startTime: isClockKey(o.startTime) ? o.startTime : SIDE_JOB_DEFAULTS.startTime,
+        endTime: isClockKey(o.endTime) ? o.endTime : SIDE_JOB_DEFAULTS.endTime,
+        // 通勤时长按副业保存，计时方式与开关统一来自设置页
+        commuteMinutes: Math.max(0, parseFloat(o.commuteMinutes) || 0),
+        commuteMorning: Math.max(0, parseFloat(o.commuteMorning) || 0),
+        commuteEvening: Math.max(0, parseFloat(o.commuteEvening) || 0)
+      };
+    });
+}
+
+function saveSideJobs() {
+  try { localStorage.setItem(SIDE_JOB_KEY, JSON.stringify(sideJobs)); } catch (e) { /* 写入失败不影响使用 */ }
+}
+
+// 某段工作的薪资摘要：累计工时展示时薪，固定月薪展示月薪
+function jobSalarySummary(job, refDate) {
+  const rec = salaryRecordAt(job, refDate || new Date());
+  return rec.calcMode === 'hourly'
+    ? `税前时薪 ¥${(parseFloat(rec.hourlyRate) || 0).toFixed(2)}/时`
+    : `税前月薪 ¥${Math.round(parseFloat(rec.monthlySalary) || 0).toLocaleString()}`;
+}
+
+function mainJobShiftSummary(job) {
+  if (job.shiftRotationEnabled) return '班次轮换';
+  return `${job.startTime || DEFAULTS.startTime}–${job.endTime || DEFAULTS.endTime}`;
+}
+
+// 副业休息制度文案：双休 / 单休 / 大小周 / 自定义日历
+function sideJobWorkModeLabel(job) {
+  if (job.workDayMode === 'double') return '双休';
+  if (job.workDayMode === 'single') return '单休';
+  if (job.workDayMode === 'bigsmall') return '大小周';
+  return '自定义日历';
+}
+
+function sideJobMeta(job) {
+  const rate = (parseFloat(job.hourlyRate) || 0).toFixed(2);
+  const commute = sideJobCommute(job).total;
+  return `副业 · 到手 ¥${rate}/时 · ${sideJobWorkModeLabel(job)} ${job.startTime}–${job.endTime}`
+    + (commute > 0 ? ` · 通勤 ${commute} 分钟` : '');
 }
 
 // 某段工作的转正日期：优先由入职日期 + 试用期月数计算
@@ -699,6 +805,7 @@ function selectWorkDayMode(mode, openPicker) {
 // ============ 自定义工作日（当月日历） ============
 let customCalendarMonth = ''; // 弹窗展示的月份（YYYY-MM）
 let customDateDraft = null;   // 弹窗内临时选择（Set<YYYY-MM-DD>）
+let customCalendarTarget = 'settings'; // 日历保存目标：settings 当前工作 / side 副业草稿
 
 function monthKeyOf(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -735,6 +842,17 @@ function defaultWorkDatesOfMonth(year, month) {
 
 // 打开弹窗：默认本月，已保存过则带入，否则按双休预填
 function openCustomWorkdayModal() {
+  customCalendarTarget = 'settings';
+  customCalendarMonth = currentMonthKey();
+  loadCustomCalendarDraft();
+  renderCustomCalendar();
+  document.getElementById('customWorkdayModal').classList.add('show');
+}
+
+// 副业自定义日历：复用同一弹窗，保存到副业草稿
+function openSideJobCalendar() {
+  if (sideJobDraftWorkMode !== 'custom') return;
+  customCalendarTarget = 'side';
   customCalendarMonth = currentMonthKey();
   loadCustomCalendarDraft();
   renderCustomCalendar();
@@ -744,7 +862,8 @@ function openCustomWorkdayModal() {
 // 载入当前编辑月份：优先取该月已保存的日历，否则按双休预填
 function loadCustomCalendarDraft() {
   const [y, m] = customCalendarMonth.split('-').map(Number);
-  const seed = customWorkDatesFor(settings, customCalendarMonth);
+  const cfg = customCalendarTarget === 'side' ? { customWorkCalendars: sideJobDraftCalendars } : settings;
+  const seed = customWorkDatesFor(cfg, customCalendarMonth);
   customDateDraft = new Set(seed.length ? seed : defaultWorkDatesOfMonth(y, m - 1));
 }
 
@@ -764,6 +883,7 @@ function closeCustomWorkdayModal() {
   if (overlay) overlay.classList.remove('show');
   customDateDraft = null;
   customCalendarMonth = '';
+  customCalendarTarget = 'settings';
 }
 
 // ---------- 自定义工作日：月份快速选择 ----------
@@ -863,10 +983,17 @@ function saveCustomCalendar() {
     showToast('至少选择一天上班');
     return;
   }
-  settings.workDayMode = 'custom';
   const mk = customCalendarMonth || currentMonthKey();
-  const isCurrentMonth = mk === currentMonthKey();
   const dates = [...customDateDraft].sort();
+  // 副业自定义日历只写入副业草稿，点「保存副业」后才真正落盘
+  if (customCalendarTarget === 'side') {
+    sideJobDraftCalendars = { ...(sideJobDraftCalendars || {}), [mk]: dates };
+    closeCustomWorkdayModal();
+    renderSideJobDays();
+    return;
+  }
+  settings.workDayMode = 'custom';
+  const isCurrentMonth = mk === currentMonthKey();
   // 按月留存，换月后上个月的工作日仍然保留，用于回看当月收入
   settings.customWorkCalendars = {
     ...(settings.customWorkCalendars || {}),
@@ -1526,6 +1653,7 @@ function persistSettings(forceSalaryCommit) {
   updateCommuteHint();
   invalidateJobCaches();
   localStorage.setItem('qianxwk_settings', JSON.stringify(settings));
+  renderMyJobs();
 }
 
 function saveLeave() {
@@ -1581,6 +1709,8 @@ function fillSettingsForm() {
   selectForeignCurrency(settings.foreignCurrency || DEFAULTS.foreignCurrency);
   selectForeignEnabled(settings.foreignEnabled);
   renderSalaryRecords();
+  renderMyJobs();
+  renderSideCommuteList();
 }
 
 // ============ 历史工作界面 ============
@@ -1598,13 +1728,47 @@ function jobPeriodLabel(job) {
   return `${hire} — ${end}`;
 }
 
-// 历史工作列表里的时薪预览（按离职日期所在月份折算）
-function jobHourlyPreview(job) {
-  const ref = parseDateKey(job.endDate || '') || parseDateKey(job.hireDate || '') || new Date();
-  return jobHourlyAt(job, ref);
+// 我的工作：主业 + 副业，一份工作一行；历史工作单独放在调薪记录下方
+function renderMyJobs() {
+  const list = document.getElementById('myJobsList');
+  if (!list) return;
+  const rows = [];
+
+  // 主工作：参数区默认展示主工作
+  rows.push(`<div class="job-item${activeJobEditor === 'main' ? ' active' : ''}" role="button" tabindex="0" onclick="event.stopPropagation(); selectMainJobEditor()">
+    <div class="job-item-main">
+      <div class="job-item-name">${escapeLedgerText(settings.companyName || '当前工作')}</div>
+      <div class="job-item-meta">主业 · ${jobSalarySummary(settings)} · ${mainJobShiftSummary(settings)}</div>
+    </div>
+    <div class="job-side">
+      <span class="job-tag job-tag-accent">主业</span>
+    </div>
+  </div>`);
+
+  // 副业：点击后参数区切换为该副业的表单
+  sideJobs.forEach(job => {
+    const editing = activeJobEditor === 'side' && activeSideJobId === job.id;
+    rows.push(`<div class="job-item${editing ? ' active' : ''}" role="button" tabindex="0" onclick="event.stopPropagation(); selectSideJob('${job.id}')">
+      <div class="job-item-main">
+        <div class="job-item-name">${escapeLedgerText(job.name || '副业')}</div>
+        <div class="job-item-meta">${sideJobMeta(job)}</div>
+      </div>
+      <div class="job-side">
+        <span class="job-tag job-tag-accent">副业</span>
+        <button type="button" class="job-del" title="删除" onclick="event.stopPropagation(); deleteSideJob('${job.id}')">×</button>
+      </div>
+    </div>`);
+  });
+
+  if (!sideJobs.length) {
+    rows.push('<div class="job-empty">还没有副业。点击「添加工作 → 副业工作」录入一份并行工作。</div>');
+  }
+  list.innerHTML = rows.join('');
+  renderHistoryJobs();
 }
 
-function renderJobHistory() {
+// 历史工作：单独放在「调薪记录」下方，只展示已结束的工作
+function renderHistoryJobs() {
   const list = document.getElementById('jobHistoryList');
   if (!list) return;
   const ts = s => {
@@ -1615,7 +1779,7 @@ function renderJobHistory() {
     .slice()
     .sort((a, b) => ts(b.hireDate) - ts(a.hireDate) || ts(b.endDate) - ts(a.endDate));
   if (!jobs.length) {
-    list.innerHTML = '<div class="job-empty">点击「添加历史工作」补录过往工作，或在跳槽时一键归档当前工作。</div>';
+    list.innerHTML = '<div class="job-empty">还没有历史工作。跳槽时可在上方「我的工作」归档当前工作，或点「添加历史工作」补录。</div>';
     return;
   }
   list.innerHTML = jobs.map(job => {
@@ -1625,7 +1789,9 @@ function renderJobHistory() {
     const payLabel = payRec.calcMode === 'hourly'
       ? `税前时薪 ¥${(parseFloat(payRec.hourlyRate) || 0).toFixed(2)}/小时 · 累计工时`
       : `税前月薪 ¥${Math.round(parseFloat(payRec.monthlySalary) || 0).toLocaleString()}`;
-    const hourly = jobHourlyPreview(job);
+    // 时薪预览按离职日期所在月份折算
+    const ref = parseDateKey(job.endDate || '') || parseDateKey(job.hireDate || '') || new Date();
+    const hourly = jobHourlyAt(job, ref);
     return `<div class="job-item" role="button" tabindex="0" onclick="event.stopPropagation(); editHistoryJob('${job.id}')">
       <div class="job-item-main">
         <div class="job-item-name">${escapeLedgerText(name)}</div>
@@ -1635,6 +1801,37 @@ function renderJobHistory() {
       <button type="button" class="job-del" title="删除" onclick="event.stopPropagation(); deleteHistoryJob('${job.id}')">×</button>
     </div>`;
   }).join('');
+}
+
+// 参数区：主工作与副业之间切换，同一时间只展示一份
+function syncJobEditorVisibility() {
+  const main = document.getElementById('currentJobEditor');
+  const side = document.getElementById('sideJobEditor');
+  if (main) main.style.display = activeJobEditor === 'main' ? '' : 'none';
+  if (side) side.style.display = activeJobEditor === 'side' ? '' : 'none';
+}
+
+function scrollJobEditorIntoView(id) {
+  const box = document.getElementById(id);
+  if (box) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function selectMainJobEditor() {
+  activeJobEditor = 'main';
+  activeSideJobId = '';
+  syncJobEditorVisibility();
+  renderMyJobs();
+}
+
+function selectSideJob(id) {
+  const job = sideJobs.find(j => j.id === id);
+  if (!job) return;
+  activeJobEditor = 'side';
+  activeSideJobId = job.id;
+  fillSideJobEditor(job);
+  syncJobEditorVisibility();
+  renderMyJobs();
+  scrollJobEditorIntoView('sideJobEditor');
 }
 
 // ============ 调薪记录界面 ============
@@ -2488,7 +2685,7 @@ function saveJobHistoryModal() {
   }
   saveJobHistory();
   closeJobHistoryModal();
-  renderJobHistory();
+  renderMyJobs();
   invalidateJobCaches();
   updateAll();
   showToast(isNew ? '已添加历史工作' : '历史工作已保存');
@@ -2508,6 +2705,240 @@ function addHistoryJob() {
   draft.hourlySalaryHistory = [];
   draft.allowances = [];
   openJobHistoryModal(draft, true);
+}
+
+// ---------- 添加工作：先选类型 ----------
+function openJobKindChooser() {
+  const overlay = document.getElementById('jobKindModal');
+  if (overlay) overlay.classList.add('show');
+}
+
+function closeJobKindChooser() {
+  const overlay = document.getElementById('jobKindModal');
+  if (overlay) overlay.classList.remove('show');
+}
+
+function chooseAddSideJob() {
+  closeJobKindChooser();
+  activeJobEditor = 'side';
+  activeSideJobId = '';
+  fillSideJobEditor(null);
+  syncJobEditorVisibility();
+  renderMyJobs();
+  scrollJobEditorIntoView('sideJobEditor');
+}
+
+function chooseAddHistoryJob() {
+  closeJobKindChooser();
+  addHistoryJob();
+}
+
+// ---------- 副业参数区 ----------
+function fillSideJobEditor(job) {
+  sideJobDraftWorkMode = job ? (job.workDayMode || 'custom') : SIDE_JOB_DEFAULTS.workDayMode;
+  sideJobDraftBigSmallType = job && job.bigSmallWeekType === 'small' ? 'small' : 'big';
+  sideJobDraftWorkdays = job ? [...job.workdays] : [...SIDE_JOB_DEFAULTS.workdays];
+  sideJobDraftCalendars = job && job.customWorkCalendars ? JSON.parse(JSON.stringify(job.customWorkCalendars)) : {};
+  const title = document.getElementById('sideJobEditorTitle');
+  if (title) title.textContent = job ? '副业参数' : '新增副业';
+  const setVal = (elId, v) => {
+    const el = document.getElementById(elId);
+    if (el) el.value = v;
+  };
+  setVal('sideJobName', job ? job.name : '');
+  setVal('sideJobRate', job && job.hourlyRate > 0 ? job.hourlyRate : '');
+  setVal('sideJobStart', job ? job.startTime : SIDE_JOB_DEFAULTS.startTime);
+  setVal('sideJobEnd', job ? job.endTime : SIDE_JOB_DEFAULTS.endTime);
+  syncSideJobWorkModeUI();
+}
+
+// 副业通勤（设置页「通勤时间」内，按副业逐个设置；没有副业时不展示）
+function sideCommuteFieldId(suffix, id) {
+  return 'sideCommute' + suffix + '_' + id;
+}
+
+function sideCommuteJobOf(id) {
+  return sideJobs.find(j => j.id === id) || null;
+}
+
+function sideCommuteNumVal(v) {
+  const n = Math.max(0, parseFloat(v) || 0);
+  return n > 0 ? n : '';
+}
+
+function sideCommuteBlockHtml(job) {
+  const id = job.id;
+  // 计时方式与主业共用同一套设置
+  const split = (settings.commuteInputMode || DEFAULTS.commuteInputMode) === 'split';
+  return `
+    <div class="settings-subhead">副业通勤 · ${escapeLedgerText(job.name || '副业')}</div>
+    <div class="settings-grid">
+      <div class="field-group" style="grid-column:1/-1;${split ? ' display:none' : ''}">
+        <label>每日通勤合计 (分钟)</label>
+        <input type="number" step="5" min="0" placeholder="0" id="${sideCommuteFieldId('Minutes', id)}" value="${sideCommuteNumVal(job.commuteMinutes)}" oninput="onSideCommuteInput('${id}')">
+      </div>
+      <div class="field-group" style="${split ? '' : 'display:none'}">
+        <label>去程 (分钟)</label>
+        <input type="number" step="5" min="0" placeholder="0" id="${sideCommuteFieldId('Morning', id)}" value="${sideCommuteNumVal(job.commuteMorning)}" oninput="onSideCommuteInput('${id}')">
+      </div>
+      <div class="field-group" style="${split ? '' : 'display:none'}">
+        <label>返程 (分钟)</label>
+        <input type="number" step="5" min="0" placeholder="0" id="${sideCommuteFieldId('Evening', id)}" value="${sideCommuteNumVal(job.commuteEvening)}" oninput="onSideCommuteInput('${id}')">
+      </div>
+      <div class="field-group" style="grid-column:1/-1">
+        <div class="field-hint" id="${sideCommuteFieldId('Hint', id)}"></div>
+      </div>
+    </div>`;
+}
+
+function renderSideCommuteList() {
+  const box = document.getElementById('sideCommuteList');
+  if (!box) return;
+  box.innerHTML = sideJobs.length ? sideJobs.map(job => sideCommuteBlockHtml(job)).join('') : '';
+  sideJobs.forEach(job => updateSideCommuteHint(job.id));
+}
+
+function onSideCommuteInput(id) {
+  const job = sideCommuteJobOf(id);
+  if (!job) return;
+  const read = suffix => Math.max(0, parseFloat((document.getElementById(sideCommuteFieldId(suffix, id)) || {}).value) || 0);
+  job.commuteMinutes = read('Minutes');
+  job.commuteMorning = read('Morning');
+  job.commuteEvening = read('Evening');
+  saveSideJobs();
+  updateSideCommuteHint(id);
+  renderMyJobs();
+}
+
+// 提示：跟随上方「纳入时薪计算」总开关，按「关闭 / 合计 / 往返」合并成一条
+function updateSideCommuteHint(id) {
+  const job = sideCommuteJobOf(id);
+  const hint = document.getElementById(sideCommuteFieldId('Hint', id));
+  if (!job || !hint) return;
+  const workMinutes = sideJobShiftBounds(job, new Date()).workMinutes;
+  if (!settings.commuteInHourly) {
+    hint.textContent = `未纳入计时：只按每日 ${fmtDurationMinutes(workMinutes)} 折算；开启上方「纳入时薪计算」后通勤会并入副业计时`;
+    return;
+  }
+  const morning = Math.max(0, parseFloat(job.commuteMorning) || 0);
+  const evening = Math.max(0, parseFloat(job.commuteEvening) || 0);
+  if ((settings.commuteInputMode || DEFAULTS.commuteInputMode) === 'split') {
+    const total = morning + evening;
+    hint.textContent = total > 0
+      ? `往返：分别填去程、返程分钟；当前每天 ${fmtDurationMinutes(workMinutes)} 工作 + ${fmtDurationMinutes(morning)} 去程 + ${fmtDurationMinutes(evening)} 返程，共 ${fmtDurationMinutes(workMinutes + total)} 折算时薪`
+      : '往返：分别填去程、返程分钟；当前通勤为 0，暂不影响副业计时';
+    return;
+  }
+  const total = Math.max(0, parseFloat(job.commuteMinutes) || 0);
+  hint.textContent = total > 0
+    ? `合计：填一天往返总分钟，自动往返各半；当前每天 ${fmtDurationMinutes(workMinutes)} 工作 + ${fmtDurationMinutes(total)} 通勤，共 ${fmtDurationMinutes(workMinutes + total)} 折算时薪`
+    : '合计：填一天往返总分钟，自动往返各半；当前通勤为 0，暂不影响副业计时';
+}
+
+// 副业休息制度：双休 / 单休 / 大小周 / 自定义日历
+function selectSideJobWorkMode(mode) {
+  sideJobDraftWorkMode = mode;
+  if (mode === 'double') sideJobDraftWorkdays = [1, 2, 3, 4, 5];
+  else if (mode === 'single') sideJobDraftWorkdays = [1, 2, 3, 4, 5, 6];
+  else if (mode === 'bigsmall') sideJobDraftWorkdays = sideJobDraftBigSmallType === 'small' ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+  syncSideJobWorkModeUI();
+  // 自定义沿用主业的日历弹窗，直接选具体上班日期
+  if (mode === 'custom') openSideJobCalendar();
+}
+
+function selectSideJobBigSmallWeek(type) {
+  sideJobDraftBigSmallType = type === 'small' ? 'small' : 'big';
+  sideJobDraftWorkdays = sideJobDraftBigSmallType === 'small' ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+  syncSideJobWorkModeUI();
+}
+
+function syncSideJobWorkModeUI() {
+  document.querySelectorAll('#sideJobWorkMode .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === sideJobDraftWorkMode);
+  });
+  document.querySelectorAll('#sideJobBigSmallWeek .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.week === sideJobDraftBigSmallType);
+  });
+  const bigGroup = document.getElementById('sideJobBigSmallGroup');
+  if (bigGroup) bigGroup.style.display = sideJobDraftWorkMode === 'bigsmall' ? '' : 'none';
+  const daysGroup = document.getElementById('sideJobDaysGroup');
+  if (daysGroup) daysGroup.style.display = sideJobDraftWorkMode === 'custom' ? '' : 'none';
+  renderSideJobDays();
+}
+
+// 自定义日历提示：展示本月已选上班天数，未选择时按周一至周五兜底
+function renderSideJobDays() {
+  const hint = document.getElementById('sideJobDaysHint');
+  if (!hint) return;
+  const mk = currentMonthKey();
+  const dates = sideJobDraftCalendars[mk] || [];
+  hint.textContent = dates.length
+    ? `本月已选 ${dates.length} 天上班 · 点击「自定义」可重新选择，各月日历分别保存`
+    : '尚未选择本月上班日，暂按周一至周五；点击「自定义」打开日历选择';
+}
+
+function saveSideJob() {
+  const rateInput = document.getElementById('sideJobRate');
+  const rate = parseFloat(rateInput && rateInput.value);
+  if (!(rate > 0)) { showToast('请填写到手时薪'); return; }
+  if (sideJobDraftWorkMode === 'custom' && !sideJobDraftWorkdays.length) {
+    showToast('请至少选择一个上班日');
+    return;
+  }
+  const nameInput = document.getElementById('sideJobName');
+  const startInput = document.getElementById('sideJobStart');
+  const endInput = document.getElementById('sideJobEnd');
+  const existing = activeSideJobId ? sideJobs.find(j => j.id === activeSideJobId) : null;
+  const mode = sideJobDraftWorkMode;
+  // 双休 / 单休 / 大小周由制度推导上班日，自定义沿用勾选的星期
+  const derivedDays = mode === 'double' ? [1, 2, 3, 4, 5]
+    : mode === 'single' ? [1, 2, 3, 4, 5, 6]
+    : mode === 'bigsmall' ? (sideJobDraftBigSmallType === 'small' ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5])
+    : sideJobDraftWorkdays;
+  const job = {
+    id: activeSideJobId || newSideJobId(),
+    name: (nameInput && nameInput.value.trim()) || '副业',
+    hourlyRate: rate,
+    workDayMode: mode,
+    workdays: [...new Set(derivedDays)].sort((a, b) => a - b),
+    // 自定义日历逐月保存，未选择时按上面的兜底星期计算
+    customWorkCalendars: JSON.parse(JSON.stringify(sideJobDraftCalendars)),
+    bigSmallWeekType: sideJobDraftBigSmallType,
+    bigSmallWeekStart: mode === 'bigsmall'
+      ? ((existing && existing.bigSmallWeekStart) || fmtDateKey(weekStart(new Date())))
+      : '',
+    startTime: (startInput && startInput.value) || SIDE_JOB_DEFAULTS.startTime,
+    endTime: (endInput && endInput.value) || SIDE_JOB_DEFAULTS.endTime,
+    // 通勤开关与计时方式统一来自设置页，这里只保留各副业自己的通勤时长
+    commuteMinutes: Math.max(0, parseFloat(existing && existing.commuteMinutes) || 0),
+    commuteMorning: Math.max(0, parseFloat(existing && existing.commuteMorning) || 0),
+    commuteEvening: Math.max(0, parseFloat(existing && existing.commuteEvening) || 0)
+  };
+  const idx = sideJobs.findIndex(j => j.id === job.id);
+  if (idx >= 0) sideJobs[idx] = job;
+  else sideJobs.push(job);
+  saveSideJobs();
+  activeJobEditor = 'side';
+  activeSideJobId = job.id;
+  fillSideJobEditor(job);
+  syncJobEditorVisibility();
+  renderMyJobs();
+  renderSideCommuteList();
+  showToast(idx >= 0 ? '副业已保存' : '已添加副业');
+}
+
+async function deleteSideJob(id) {
+  const job = sideJobs.find(j => j.id === id);
+  if (!job) return;
+  if (!(await showConfirm(`删除副业「${job.name || '副业'}」？`, { title: '删除副业', okText: '删除' }))) return;
+  sideJobs = sideJobs.filter(j => j.id !== id);
+  saveSideJobs();
+  renderSideCommuteList();
+  if (activeJobEditor === 'side' && activeSideJobId === id) {
+    selectMainJobEditor();
+  } else {
+    renderMyJobs();
+  }
 }
 
 // 跳槽：一键把当前工作归档为历史工作，当前工作顺延到明天开始，等待填写新工作
@@ -2552,8 +2983,10 @@ async function archiveCurrentJob() {
   try { localStorage.setItem('qianxwk_settings', JSON.stringify(settings)); } catch (e) { /* 写入失败不影响使用 */ }
 
   invalidateJobCaches();
-  renderJobHistory();
   fillSettingsForm();
+  // 归档后参数区切回主工作，方便直接填写新工作的薪资与入职时间
+  selectMainJobEditor();
+  scrollJobEditorIntoView('currentJobEditor');
   updateAll();
   showToast('已归档，当前工作已从明天开始，请填写新工作信息');
 }
@@ -2582,7 +3015,7 @@ async function deleteHistoryJob(id) {
   jobHistory = jobHistory.filter(j => j.id !== id);
   saveJobHistory();
   if (jobModalDraft && jobModalDraft.id === id) closeJobHistoryModal();
-  renderJobHistory();
+  renderMyJobs();
   invalidateJobCaches();
   updateAll();
 }
@@ -3393,9 +3826,7 @@ function selectCommuteInputMode(mode) {
     b.classList.toggle('active', b.dataset.mode === next);
   });
   const split = next === 'split';
-  document.getElementById('commuteTotalField').style.display = split ? 'none' : '';
-  document.getElementById('commuteMorningField').style.display = split ? '' : 'none';
-  document.getElementById('commuteEveningField').style.display = split ? '' : 'none';
+  syncCommuteVisibility();
 
   // 仅在用户主动切换时互填，避免进入设置页时覆盖已保存的值
   if (split !== (prev === 'split')) {
@@ -3407,31 +3838,44 @@ function selectCommuteInputMode(mode) {
       job.commuteEvening = Math.max(0, total - half);
       document.getElementById('commuteMorning').value = job.commuteMorning || '';
       document.getElementById('commuteEvening').value = job.commuteEvening || '';
+      // 副业共用同一套计时方式，按各自合计各半同步互填
+      sideJobs.forEach(side => {
+        const sideTotal = Math.max(0, parseFloat(side.commuteMinutes) || 0);
+        const sideHalf = Math.round(sideTotal / 2);
+        side.commuteMorning = sideHalf;
+        side.commuteEvening = Math.max(0, sideTotal - sideHalf);
+      });
     } else {
       // 切到一天合计：用往返之和预填
       const total = Math.max(0, parseFloat(job.commuteMorning) || 0)
         + Math.max(0, parseFloat(job.commuteEvening) || 0);
       job.commuteMinutes = total;
       document.getElementById('commuteMinutes').value = total > 0 ? total : '';
+      // 副业按各自往返之和回填合计
+      sideJobs.forEach(side => {
+        side.commuteMinutes = (Math.max(0, parseFloat(side.commuteMorning) || 0))
+          + (Math.max(0, parseFloat(side.commuteEvening) || 0));
+      });
+    }
+    if (sideJobs.length) {
+      saveSideJobs();
+      renderSideCommuteList();
     }
   }
   updateCommuteHint();
 }
 
-// 设置页：通勤时间是否纳入时薪折算（关闭时通勤时长禁用并清零）
+// 设置页：通勤时间是否纳入时薪折算；该开关同时控制主业与所有副业的通勤
 function selectCommuteInHourly(on) {
   const job = settings;
   job.commuteInHourly = !!on;
   document.querySelectorAll('#commuteInHourly .seg-btn').forEach(b => {
     b.classList.toggle('active', (b.dataset.on === 'on') === !!on);
   });
-  // 关闭通勤时，计时方式不可切换
-  const modeControl = document.getElementById('commuteInputMode');
-  if (modeControl) modeControl.classList.toggle('disabled', !on);
+  // 关闭时清空通勤时长，输入框一并隐藏
   ['commuteMinutes', 'commuteMorning', 'commuteEvening'].forEach(id => {
     const input = document.getElementById(id);
     if (!input) return;
-    input.disabled = !on;
     if (!on) input.value = '';
   });
   if (!on) {
@@ -3439,7 +3883,30 @@ function selectCommuteInHourly(on) {
     job.commuteMorning = 0;
     job.commuteEvening = 0;
   }
+  syncCommuteVisibility();
   updateCommuteHint();
+  renderSideCommuteList();
+}
+
+// 通勤字段显隐：计时方式始终展示（关闭时置灰），输入框与副业通勤区随总开关隐藏
+function syncCommuteVisibility() {
+  const on = !!settings.commuteInHourly;
+  const split = (settings.commuteInputMode || DEFAULTS.commuteInputMode) === 'split';
+  const modeControl = document.getElementById('commuteInputMode');
+  if (modeControl) modeControl.classList.toggle('disabled', !on);
+  const totalField = document.getElementById('commuteTotalField');
+  const morningField = document.getElementById('commuteMorningField');
+  const eveningField = document.getElementById('commuteEveningField');
+  if (totalField) totalField.style.display = on && !split ? '' : 'none';
+  if (morningField) morningField.style.display = on && split ? '' : 'none';
+  if (eveningField) eveningField.style.display = on && split ? '' : 'none';
+  ['commuteMinutes', 'commuteMorning', 'commuteEvening'].forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.disabled = !on;
+  });
+  // 副业通勤没有独立开关，跟随这个总开关统一显隐
+  const sideList = document.getElementById('sideCommuteList');
+  if (sideList) sideList.style.display = on ? '' : 'none';
 }
 
 // 分钟 -> 「X 小时 Y 分钟」文本
@@ -3846,6 +4313,15 @@ function updateSalaryModeBadges() {
   });
 }
 
+// 计时页卡片内的副业收益拆分：没有副业收益时不占位
+function updateSideSub(id, amount) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const show = amount > 0;
+  el.textContent = show ? `副业到手 +${formatMoney(amount)}` : '';
+  el.style.display = show ? '' : 'none';
+}
+
 function updateTimer() {
   const state = getCurrentWorkState();
   const remainingSeconds = Math.round(state.remainingMinutes * 60);
@@ -3854,20 +4330,29 @@ function updateTimer() {
   // 通勤时段大计时自动切换到对应通勤段，其余时间仍按上下班班次计时
   const commuteLegTotal = isMorningCommute ? state.commuteBefore : (isEveningCommute ? state.commuteAfter : 0);
   const commuteLegLeft = Math.max(0, commuteLegTotal - state.commuteLegElapsed);
+  const now = new Date();
+  // 副业时段：大计时与进度条切换到正在进行的副业班次（含通勤）
+  const activeSide = activeSideJobAt(now);
+  const sideView = activeSide ? sidePhaseOf(activeSide, now) : null;
+  const sideCommuting = !!sideView && sideView.phase !== 'work';
 
   updatePeriodBadge();
   updateCommuteBadge();
-  // 班次轮换：显示当前班次与处于该班次的第几天
+  // 班次轮换：显示当前班次与处于该班次的第几天；副业时段不展示主业的班次徽章
   const shiftBadge = document.getElementById('shiftBadge');
   if (shiftBadge) {
-    const rot = state.rotation;
+    const rot = activeSide ? null : state.rotation;
     shiftBadge.textContent = rot ? `${rot.segment.name} · 第 ${rot.dayInSegment + 1}/${rot.segment.days} 天` : '';
     shiftBadge.style.display = rot ? '' : 'none';
   }
   const countdownEl = document.getElementById('countdownDisplay');
   const countdownLabel = document.getElementById('countdownLabel');
 
-  if (state.isRest) {
+  if (sideView) {
+    countdownEl.textContent = formatTime(Math.round(sideView.remainMs / 1000));
+    countdownLabel.textContent = sideView.phase === 'morning' ? '距离到岗'
+      : sideView.phase === 'evening' ? '距离到家' : '距离副业下班';
+  } else if (state.isRest) {
     // 非工作日不计时，倒计时与进度都归零
     countdownEl.textContent = '--:--:--';
     countdownLabel.textContent = '今天休息，不计时';
@@ -3878,15 +4363,23 @@ function updateTimer() {
     countdownEl.textContent = formatTime(remainingSeconds);
     countdownLabel.textContent = state.crossDay ? '距离下班' : '距离今天下班';
   }
-  const progress = state.isCommuting
-    ? (commuteLegTotal > 0 ? (state.commuteLegElapsed / commuteLegTotal) * 100 : 0)
-    : state.progress;
+  const progress = sideView
+    ? (sideView.totalMs > 0 ? Math.min(100, Math.max(0, (sideView.elapsedMs / sideView.totalMs) * 100)) : 0)
+    : (state.isCommuting
+      ? (commuteLegTotal > 0 ? (state.commuteLegElapsed / commuteLegTotal) * 100 : 0)
+      : state.progress);
   document.getElementById('progressFill').style.width = progress.toFixed(1) + '%';
 
   const statusEl = document.getElementById('workStatus');
   const statusText = document.getElementById('statusText');
-  statusEl.classList.toggle('commuting', !!state.isCommuting);
-  if (state.isRest) {
+  statusEl.classList.toggle('commuting', sideCommuting || (!activeSide && !!state.isCommuting));
+  if (sideCommuting) {
+    statusText.textContent = '通勤中';
+    statusEl.classList.remove('paused');
+  } else if (activeSide) {
+    statusText.textContent = '副业中';
+    statusEl.classList.remove('paused');
+  } else if (state.isRest) {
     statusText.textContent = '休息日';
     statusEl.classList.add('paused');
   } else if (state.isCommuting) {
@@ -3908,21 +4401,29 @@ function updateTimer() {
   }
 
   // 计时区间只按班次时间，通勤不影响上下班计时；轮换时取当前班次所属日
-  const shift = getShiftTimes(settings, state.shiftDate);
-  document.getElementById('startTimeLabel').textContent = minutesToClock(shift.start);
-  document.getElementById('endTimeLabel').textContent =
-    ((state.crossDay || shift.end >= 1440) ? '次日 ' : '') + minutesToClock(shift.end);
+  if (activeSide) {
+    document.getElementById('startTimeLabel').textContent = activeSide.job.startTime;
+    document.getElementById('endTimeLabel').textContent =
+      (activeSide.bounds.crossDay ? '次日 ' : '') + activeSide.job.endTime;
+  } else {
+    const shift = getShiftTimes(settings, state.shiftDate);
+    document.getElementById('startTimeLabel').textContent = minutesToClock(shift.start);
+    document.getElementById('endTimeLabel').textContent =
+      ((state.crossDay || shift.end >= 1440) ? '次日 ' : '') + minutesToClock(shift.end);
+  }
 
-  // 收益：开启联动时把加班应得一并计入，加班费另起一行单独展示
-  const now = new Date();
+  // 收益：开启联动时把加班应得一并计入，加班费另起一行单独展示；副业按到手金额并行累加
   const todayOvertime = sumOvertime(overtimeOnDay(fmtDateKey(now)));
   const monthOvertimeTotals = sumOvertime(overtimeInMonth(now.getFullYear(), now.getMonth()));
   const linked = isOvertimeLinked();
   const overtimeToday = linked ? todayOvertime.money : 0;
+  const sideToday = sideJobsEarnedToday(now);
+  const todayTotal = state.earnedToday + overtimeToday + sideToday;
 
-  document.getElementById('earnedToday').textContent = formatMoney(state.earnedToday + overtimeToday);
+  document.getElementById('earnedToday').textContent = formatMoney(todayTotal);
   setFxName('earnedFxName');
-  setFxLine('earnedTodayFx', state.earnedToday + overtimeToday);
+  setFxLine('earnedTodayFx', todayTotal);
+  updateSideSub('earnedSideSub', sideToday);
   // 时薪随累计工时档位变化：已过门槛时展示 1.5 / 2 倍后的时薪
   const hourlyRate = getHourlyRate() * currentTierMultiplier(state);
   document.getElementById('hourlyRate').textContent = formatMoney(hourlyRate) + '/小时';
@@ -3931,9 +4432,12 @@ function updateTimer() {
   // 本月概览：按每天所属阶段（试用/正式）逐日累计，今天的收益按秒实时增长
   const monthWorked = getWorkedDaysThisMonth();
   const monthEarned = getCurrentMonthEarned();
-  document.getElementById('homeMonthEarned').textContent = formatMoney(monthEarned);
+  const sideMonth = sideJobsEarnedThisMonth(now);
+  const monthTotal = monthEarned + sideMonth;
+  document.getElementById('homeMonthEarned').textContent = formatMoney(monthTotal);
   setFxName('homeMonthFxName');
-  setFxLine('homeMonthEarnedFx', monthEarned);
+  setFxLine('homeMonthEarnedFx', monthTotal);
+  updateSideSub('monthSideSub', sideMonth);
   document.getElementById('homeMonthDays').textContent = `已工作 ${formatDays(monthWorked)} 天 / ${getMonthWorkdayTotal(state.shiftDate)} 天`;
 
   // 税后口径：额外展示税前对照卡片，口径标签同步显隐
@@ -4781,7 +5285,14 @@ function shiftDateKey(key, days) {
 function overtimeRangeHours() {
   const startKey = fmtDateKey(parseDateKey(document.getElementById('overtimeDate').value) || new Date());
   const endKey = fmtDateKey(parseDateKey(document.getElementById('overtimeEndDate').value) || new Date());
-  return rangeCalendarDays(startKey, endKey) * getDailyHours();
+  const side = overtimeSelectedSideJob();
+  return rangeCalendarDays(startKey, endKey) * (side ? sideJobDailyHours(side) : getDailyHours());
+}
+
+// 加班录入当前选中的副业；主业时返回 null
+function overtimeSelectedSideJob() {
+  if (!overtimeJobId || overtimeJobId === 'main') return null;
+  return sideJobs.find(j => j.id === overtimeJobId) || null;
 }
 
 // 当前选中的加班倍率：预设档位直接取，自定义取输入框
@@ -4832,20 +5343,214 @@ function selectOvertimeUnit(unit) {
   updateOvertimePreview();
 }
 
+// 加班记录是否记在某份副业上
+function isSideOvertime(record) {
+  return !!(record && record.jobId && record.jobId !== 'main');
+}
+
+// 副业每日工时：上下班时间差，下班早于上班视为跨天
+function sideJobDailyHours(job) {
+  if (!job) return 0;
+  const start = timeToMinutes(job.startTime);
+  let end = timeToMinutes(job.endTime);
+  if (end <= start) end += 1440;
+  return Math.max(0, (end - start) / 60);
+}
+
+// ============ 副业计时 ============
+// 副业自定义上班日期：优先取该月日历，未选择时回落到兜底星期
+function sideJobCustomDates(job, monthKey) {
+  const map = job && job.customWorkCalendars;
+  return map && Array.isArray(map[monthKey]) ? map[monthKey] : [];
+}
+
+// 副业上班日：法定节假日与调休补班沿用主业规则，休息制度按副业自己的设置
+function sideJobIsWorkday(job, date) {
+  if (!job) return false;
+  const t = dayType(date);
+  if (t === 'makeup') return true;
+  if (t === 'holiday') return false;
+  const dow = date.getDay();
+  const mode = job.workDayMode || 'custom';
+  if (mode === 'double') return dow !== 0 && dow !== 6;
+  if (mode === 'single') return dow !== 0;
+  if (mode === 'bigsmall') {
+    return bigSmallWeekTypeOf(date, job) === 'big' ? (dow !== 0 && dow !== 6) : dow !== 0;
+  }
+  // 自定义：按该月日历逐日判断，没有日历的月份回落到兜底星期
+  const dates = sideJobCustomDates(job, monthKeyOf(date));
+  if (dates.length) return dates.includes(fmtDateKey(date));
+  return (job.workdays || []).includes(dow);
+}
+
+// 副业通勤拆分：开启后合计模式往返各半，往返模式分别取；
+// 是否计入统一跟随设置页的「纳入时薪计算」，与主业一致只摊薄时薪、不额外增加副业收入
+function sideJobCommute(job) {
+  if (!job || !settings.commuteInHourly) return { before: 0, after: 0, total: 0 };
+  // 计时方式与主业共用同一套设置
+  if ((settings.commuteInputMode || DEFAULTS.commuteInputMode) === 'split') {
+    const before = Math.max(0, parseFloat(job.commuteMorning) || 0);
+    const after = Math.max(0, parseFloat(job.commuteEvening) || 0);
+    return { before, after, total: before + after };
+  }
+  const total = Math.max(0, parseFloat(job.commuteMinutes) || 0);
+  return { before: total / 2, after: total / 2, total };
+}
+
+// 某天开始的副业班次：工作区间 + 含通勤的计酬区间，下班早于上班视为跨天
+function sideJobShiftBounds(job, date) {
+  const startMin = timeToMinutes(job.startTime);
+  let endMin = timeToMinutes(job.endTime);
+  if (endMin <= startMin) endMin += 1440;
+  const commute = sideJobCommute(job);
+  const base = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return {
+    workStart: new Date(base + startMin * 60000),
+    workEnd: new Date(base + endMin * 60000),
+    start: new Date(base + (startMin - commute.before) * 60000),
+    end: new Date(base + (endMin + commute.after) * 60000),
+    crossDay: endMin > 1440,
+    workMinutes: endMin - startMin,
+    paidMinutes: endMin - startMin + commute.total,
+    commuteBefore: commute.before,
+    commuteAfter: commute.after
+  };
+}
+
+function sideJobRate(job) {
+  return Math.max(0, parseFloat(job && job.hourlyRate) || 0);
+}
+
+// 副业某天开始的班次全天收益（休息日为 0）：通勤计入时仍按上班时长计总额
+function sideJobDayPay(job, date) {
+  if (!sideJobIsWorkday(job, date)) return 0;
+  return sideJobRate(job) * sideJobShiftBounds(job, date).workMinutes / 60;
+}
+
+// 副业班次进行到 now 时已产生的收益：未开始为 0，结束后为整天
+function sideJobShiftEarned(job, date, now) {
+  if (!sideJobIsWorkday(job, date)) return 0;
+  const rate = sideJobRate(job);
+  if (rate <= 0) return 0;
+  const b = sideJobShiftBounds(job, date);
+  if (b.paidMinutes <= 0 || now <= b.start) return 0;
+  const worked = Math.min(b.paidMinutes, (now - b.start) / 60000);
+  // 把日收入摊到含通勤的时长上：通勤时段提前开始计时赚，总额不变
+  return rate * b.workMinutes / b.paidMinutes * worked / 60;
+}
+
+// 今天副业的实时收益：今天开始的班次 + 跨天延续到今天的昨天班次
+function sideJobsEarnedToday(now) {
+  const ref = now || new Date();
+  const today = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  let total = 0;
+  sideJobs.forEach(job => {
+    total += sideJobShiftEarned(job, today, ref);
+    // 昨天开始的班次跨过零点时，今天仍在计收益
+    if (sideJobShiftBounds(job, yesterday).end > today) {
+      total += sideJobShiftEarned(job, yesterday, ref);
+    }
+  });
+  return total;
+}
+
+// 本月副业收益：每天按当天开始的班次计价，今天按已进行时长实时累计
+function sideJobsEarnedThisMonth(now) {
+  const ref = now || new Date();
+  const year = ref.getFullYear();
+  const month = ref.getMonth();
+  const todayDate = ref.getDate();
+  let total = 0;
+  sideJobs.forEach(job => {
+    for (let i = 1; i <= todayDate; i++) {
+      const d = new Date(year, month, i);
+      total += i < todayDate ? sideJobDayPay(job, d) : sideJobShiftEarned(job, d, ref);
+    }
+  });
+  return total;
+}
+
+// 当前正在进行的副业班次（跨天时沿用昨天开始的班次），没有则返回 null
+function activeSideJobAt(now) {
+  const ref = now || new Date();
+  const today = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const findIn = (job, date) => {
+    const b = sideJobShiftBounds(job, date);
+    return ref >= b.start && ref < b.end && sideJobIsWorkday(job, date) ? b : null;
+  };
+  for (const job of sideJobs) {
+    const bounds = findIn(job, today);
+    if (bounds) return { job, bounds };
+  }
+  for (const job of sideJobs) {
+    const bounds = findIn(job, yesterday);
+    if (bounds && bounds.end > today) return { job, bounds };
+  }
+  return null;
+}
+
+// 副业当前所处时段：morning 去程通勤 / work 上班 / evening 返程通勤
+function sidePhaseOf(activeSide, now) {
+  const b = activeSide.bounds;
+  const beforeMs = b.commuteBefore * 60000;
+  const afterMs = b.commuteAfter * 60000;
+  if (beforeMs > 0 && now < b.workStart) {
+    const remainMs = Math.max(0, b.workStart - now);
+    return { phase: 'morning', remainMs, totalMs: beforeMs, elapsedMs: beforeMs - remainMs };
+  }
+  if (afterMs > 0 && now >= b.workEnd) {
+    const remainMs = Math.max(0, b.end - now);
+    return { phase: 'evening', remainMs, totalMs: afterMs, elapsedMs: afterMs - remainMs };
+  }
+  const totalMs = b.workMinutes * 60000;
+  const elapsedMs = Math.max(0, Math.min(totalMs, now - b.workStart));
+  return { phase: 'work', remainMs: Math.max(0, b.workEnd - now), totalMs, elapsedMs };
+}
+
+// 副业记录折算每日工时：优先取当前副业设置，副业被删除时回落到记录快照
+function overtimeSideDailyHours(record) {
+  const job = sideJobs.find(j => j.id === record.jobId);
+  if (job) return sideJobDailyHours(job);
+  const snap = parseFloat(record.jobDailyHours);
+  return snap > 0 ? snap : 0;
+}
+
 // 记录折算成小时数：按「天」录入时，一天按该记录所属工作的每日工时算
 function overtimeHours(record) {
   const amount = Math.max(0, parseFloat(record.amount) || 0);
   if (record.unit !== 'day') return amount;
+  if (isSideOvertime(record)) return amount * overtimeSideDailyHours(record);
   const d = parseDateKey(record.date);
   const job = d ? jobOnDate(d) : null;
   return amount * getDailyHours(job || settings, d || undefined);
 }
 
+// 加班记录的基准时薪：副业取到手时薪，主业按当天所属工作与税前 / 税后口径
+function overtimeBaseRate(record, grossOnly) {
+  if (isSideOvertime(record)) {
+    const job = sideJobs.find(j => j.id === record.jobId);
+    const rate = job ? parseFloat(job.hourlyRate) : parseFloat(record.jobRate);
+    return Math.max(0, rate || 0);
+  }
+  return hourlyRateForDate(record.date, grossOnly);
+}
+
 // 应得加班费 = 小时数 × 该记录所属工作的时薪 × 倍率
 function overtimeEarned(record, hourlyRate) {
   const rate = Math.max(0, parseFloat(record.rate) || 0);
-  const base = typeof hourlyRate === 'number' ? hourlyRate : hourlyRateForDate(record.date);
+  const base = typeof hourlyRate === 'number' ? hourlyRate : overtimeBaseRate(record);
   return overtimeHours(record) * base * rate;
+}
+
+// 加班记录的工作名称：主业或副业名
+function overtimeJobLabel(record) {
+  if (!isSideOvertime(record)) return '主业';
+  const job = sideJobs.find(j => j.id === record.jobId);
+  return '副业·' + (job ? (job.name || '副业') : (record.jobName || '已删除'));
 }
 
 // 计时页联动：仅「给钱」且开启联动时，才把加班应得算进首页
@@ -4895,9 +5600,10 @@ function sumOvertime(match, hourlyRate, grossOnly) {
     const d = parseDateKey(r.date);
     if (!d || !match(d)) return;
     hours += overtimeHours(r);
-    money += typeof hourlyRate === 'number'
+    // 副业记录固定按到手时薪折算，不受主业的税前 / 税后口径影响
+    money += (typeof hourlyRate === 'number' && !isSideOvertime(r))
       ? overtimeEarned(r, hourlyRate)
-      : overtimeEarned(r, hourlyRateForDate(r.date, grossOnly));
+      : overtimeEarned(r, overtimeBaseRate(r, grossOnly));
   });
   return { money: money, hours: hours };
 }
@@ -5047,7 +5753,14 @@ function updateOvertimePreview() {
   const rate = currentOvertimeRate();
   // 按天录入时按开始 / 结束日期之间的自然日天数折算（加班不跳过休息日）
   const hours = overtimeUnit === 'day' ? overtimeRangeHours() : amount;
-  const net = hours * getHourlyRate() * rate;
+  const side = overtimeSelectedSideJob();
+  // 副业按到手时薪折算，不区分税前 / 税后
+  const net = hours * (side ? Math.max(0, parseFloat(side.hourlyRate) || 0) : getHourlyRate()) * rate;
+  if (side) {
+    preview.classList.remove('rate-cols');
+    preview.innerHTML = `${formatMoney(net)}<span class="rate-badge">到手</span>`;
+    return;
+  }
 
   // 对比口径：税前、税后都算出来并排展示
   if ((settings.salaryMode || DEFAULTS.salaryMode) === 'compare') {
@@ -5086,6 +5799,7 @@ function addOvertime() {
     return;
   }
 
+  const side = overtimeSelectedSideJob();
   overtimeRecords.unshift({
     date: startKey,
     endDate: endDate,
@@ -5093,6 +5807,11 @@ function addOvertime() {
     unit: overtimeUnit,
     rate: rate || 1,
     settle: isLeaveMode ? 'leave' : 'money',
+    // 记录归属：副业保存领取时薪与每日工时快照，副业删除后仍可正确折算
+    jobId: side ? side.id : 'main',
+    jobName: side ? (side.name || '副业') : (settings.companyName || '主业'),
+    jobRate: side ? Math.max(0, parseFloat(side.hourlyRate) || 0) : 0,
+    jobDailyHours: side ? sideJobDailyHours(side) : 0,
     ts: Date.now()
   });
   saveOvertime();
@@ -5122,8 +5841,9 @@ async function deleteOvertime(idx) {
 // ===== 加班记录编辑 =====
 let overtimeEditIdx = null;
 
-// 该日期所属工作的每日工时（小时）
-function overtimeDailyHours(dateKey) {
+// 该日期所属工作的每日工时（小时）；副业记录按副业上下班时间折算
+function overtimeDailyHours(dateKey, record) {
+  if (record && isSideOvertime(record)) return overtimeSideDailyHours(record);
   const d = parseDateKey(dateKey);
   const job = d ? jobOnDate(d) : null;
   return getDailyHours(job || settings, d || undefined);
@@ -5187,7 +5907,8 @@ function setOvertimeEditUnit(unit, keepAmount) {
   const prev = input.dataset.unit || next;
   if (!keepAmount && prev !== next) {
     const dateKey = fmtDateKey(parseDateKey(document.getElementById('oeDate').value) || new Date());
-    const perDay = overtimeDailyHours(dateKey);
+    const rec = overtimeEditIdx !== null ? overtimeRecords[overtimeEditIdx] : null;
+    const perDay = overtimeDailyHours(dateKey, rec);
     const value = parseFloat(input.value) || 0;
     if (next === 'day' && perDay > 0) {
       // 小时换算成天，并据此回填结束日期（加班不跳过休息日，按自然日推算）
@@ -5251,9 +5972,45 @@ function formatOvertimeDate(key) {
   return formatDateSlash(key);
 }
 
+// 加班录入的工作选择：有副业且当前为「给钱」结算时展示
+function renderOvertimeJobPicker() {
+  const group = document.getElementById('overtimeJobGroup');
+  const box = document.getElementById('overtimeJobPicker');
+  if (!group || !box) return;
+  const isLeave = (settings.overtimeSettle || DEFAULTS.overtimeSettle) === 'leave';
+  if (isLeave || !sideJobs.length) {
+    group.style.display = 'none';
+    overtimeJobId = 'main';
+    return;
+  }
+  group.style.display = '';
+  if (overtimeJobId !== 'main' && !sideJobs.some(j => j.id === overtimeJobId)) {
+    overtimeJobId = 'main';
+  }
+  const items = [{ id: 'main', label: '主业' }].concat(
+    sideJobs.map(j => ({ id: j.id, label: '副业·' + (j.name || '副业') }))
+  );
+  box.innerHTML = items.map(it =>
+    `<option value="${it.id}">${escapeLedgerText(it.label)}</option>`
+  ).join('');
+  box.value = overtimeJobId;
+  syncCustomSelect(box);
+}
+
+function selectOvertimeJob(id) {
+  overtimeJobId = id || 'main';
+  const box = document.getElementById('overtimeJobPicker');
+  if (box) {
+    box.value = overtimeJobId;
+    syncCustomSelect(box);
+  }
+  updateOvertimePreview();
+}
+
 function renderOvertime() {
   const list = document.getElementById('overtimeList');
   if (!list) return;
+  renderOvertimeJobPicker();
 
   const isLeave = (settings.overtimeSettle || DEFAULTS.overtimeSettle) === 'leave';
   const isCompare = (settings.salaryMode || DEFAULTS.salaryMode) === 'compare';
@@ -5277,7 +6034,8 @@ function renderOvertime() {
     let gross = 0;
     modeRecords.forEach(r => {
       net += overtimeEarned(r);
-      gross += overtimeEarned(r, hourlyRateForDate(r.date, true));
+      // 副业没有税前 / 税后之分，overtimeBaseRate 会固定返回到手时薪
+      gross += overtimeEarned(r, overtimeBaseRate(r, true));
     });
     summary.textContent = `共 ${modeRecords.length} 笔 · 应得合计 税前 ${formatMoney(gross)} / 税后 ${formatMoney(net)}`;
   } else {
@@ -5309,7 +6067,9 @@ function renderOvertime() {
     item.onclick = () => openOvertimeEdit(row.i);
     const duration = r.unit === 'day' ? `${r.amount} 天` : `${r.amount} 小时`;
     const hoursText = formatHours(overtimeHours(r));
-    let meta = isLeave ? duration : `${duration} · ${r.rate} 倍`;
+    const sideRecord = isSideOvertime(r);
+    const jobPrefix = (sideJobs.length > 0 || sideRecord) ? `${overtimeJobLabel(r)} · ` : '';
+    let meta = isLeave ? `${jobPrefix}${duration}` : `${jobPrefix}${duration} · ${r.rate} 倍`;
     // 按天录入且跨多天时展示起止日期
     const dateText = r.unit === 'day' && r.endDate && r.endDate !== r.date
       ? `${formatOvertimeDate(r.date)} ~ ${formatOvertimeDate(r.endDate)}`
@@ -5322,25 +6082,24 @@ function renderOvertime() {
       if (r.unit === 'day') {
         amountHtml = `<span>${r.amount} 天</span><span class="stack-sub">+${hoursText}</span>`;
         stacked = true;
-        meta = '';
-      } else {
-        amountHtml = `+${hoursText}`;
+        meta = jobPrefix ? jobPrefix.slice(0, -3) : '';
       }
-    } else if (isCompare) {
+    } else if (isCompare && !sideRecord) {
       amountHtml =
-        `<div>税前 ${formatMoney(overtimeEarned(r, hourlyRateForDate(r.date, true)))}</div>` +
+        `<div>税前 ${formatMoney(overtimeEarned(r, overtimeBaseRate(r, true)))}</div>` +
         `<div>税后 ${formatMoney(overtimeEarned(r))}</div>`;
       extraClass = ' compare';
       if (r.unit === 'day') {
         amountHtml += `<span class="stack-sub">${r.amount} 天</span>`;
-        meta = `${r.rate} 倍`;
+        meta = `${jobPrefix}${r.rate} 倍`;
       }
     } else {
-      amountHtml = `<span class="overtime-basis">${modeTag}</span>${formatMoney(overtimeEarned(r))}`;
+      // 副业固定按到手金额展示，不参与税前 / 税后对比
+      amountHtml = `<span class="overtime-basis">${sideRecord ? '到手' : modeTag}</span>${formatMoney(overtimeEarned(r))}`;
       if (r.unit === 'day') {
         amountHtml = `<div>${amountHtml}</div><span class="stack-sub">${r.amount} 天</span>`;
         stacked = true;
-        meta = `${r.rate} 倍`;
+        meta = `${jobPrefix}${r.rate} 倍`;
       }
     }
     item.innerHTML = `
@@ -10415,7 +11174,7 @@ populateCurrencySelect();
 initCustomSelects();
 fillSettingsForm();
 renderDevices();
-renderJobHistory();
+renderMyJobs();
 renderAllowance();
 initOvertime();
 initLeave();
@@ -10481,6 +11240,10 @@ document.getElementById('ledgerCityModal').addEventListener('click', function(e)
 document.getElementById('jobHistoryModal').addEventListener('click', function(e) {
   if (e.target === this) closeJobHistoryModal();
 });
+document.getElementById('jobKindModal').addEventListener('click', function(e) {
+  if (e.target === this) closeJobKindChooser();
+});
+
 document.getElementById('salaryRecordModal').addEventListener('click', function(e) {
   if (e.target === this) closeSalaryRecordModal();
 });
@@ -10559,6 +11322,11 @@ document.addEventListener('keydown', function(e) {
     const salaryOverlay = document.getElementById('salaryRecordModal');
     if (salaryOverlay && salaryOverlay.classList.contains('show')) {
       closeSalaryRecordModal();
+      return;
+    }
+    const kindOverlay = document.getElementById('jobKindModal');
+    if (kindOverlay && kindOverlay.classList.contains('show')) {
+      closeJobKindChooser();
       return;
     }
     closeCustomWorkdayModal();

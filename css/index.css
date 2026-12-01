@@ -246,6 +246,13 @@ body {
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
+/* 计时页卡片内的副业收益拆分行 */
+.stat-card .side-sub {
+  font-size: 12px;
+  margin-top: 4px;
+  opacity: .7;
+  font-variant-numeric: tabular-nums;
+}
 /* 外币区块的币种名称标签，置于外币金额上方 */
 .stat-card .fx-name {
   font-size: 14px;
@@ -2672,6 +2679,15 @@ body {
   flex: 1;
   min-width: 0;
 }
+/* 右侧徽章区：徽章贴右上角，删除按钮在徽章下方，各行徽章右对齐 */
+.job-side {
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
 .job-item-name {
   font-size: 14px;
   font-weight: 600;
@@ -2712,6 +2728,83 @@ body {
   color: #777;
   line-height: 1.6;
   padding: 6px 2px 2px;
+}
+/* 我的工作：主工作参数折叠区 */
+.job-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #2a2a2a;
+}
+.job-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+/* 工作状态标签 */
+.job-tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-dim);
+  border: 1px solid #333;
+  border-radius: 999px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+.job-tag-accent {
+  color: #0a0a0a;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.job-item.active {
+  border-color: rgba(200, 255, 0, .45);
+  background: #262626;
+}
+/* 统一列表的摘要只占一行，避免多段工作的信息把行撑高 */
+.job-item-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 添加工作：类型选择 */
+.job-kind-modal {
+  max-width: 380px;
+}
+.job-kind-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  background: #222;
+  border: 1px solid #2a2a2a;
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  margin-bottom: 10px;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.job-kind-option:last-child { margin-bottom: 0; }
+.job-kind-option:hover { border-color: var(--accent); background: #262626; }
+.job-kind-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.job-kind-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.side-job-days .seg-btn {
+  font-size: 12px;
+  padding: 10px 0;
 }
 /* 调薪记录 */
 .salary-record-list {

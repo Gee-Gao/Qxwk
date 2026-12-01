@@ -84,6 +84,7 @@
           <div class="label">今日已赚</div>
           <div class="value" id="earnedToday">¥0.00</div>
           <div class="sub" id="hourlyRate">¥0.00/小时</div>
+          <div class="side-sub" id="earnedSideSub" style="display:none"></div>
           <div class="fx-name" id="earnedFxName" style="display:none"></div>
           <div class="fx-sub" id="earnedTodayFx" style="display:none"></div>
           <div class="fx-sub" id="earnedHourlyFx" style="display:none"></div>
@@ -93,6 +94,7 @@
           <div class="label">本月已赚</div>
           <div class="value" id="homeMonthEarned">¥0.00</div>
           <div class="sub" id="homeMonthDays">已工作 0 天 / 22 天</div>
+          <div class="side-sub" id="monthSideSub" style="display:none"></div>
           <div class="fx-name" id="homeMonthFxName" style="display:none"></div>
           <div class="fx-sub" id="homeMonthEarnedFx" style="display:none"></div>
         </div>
@@ -324,6 +326,12 @@
       <div class="desc" id="recordCardDesc">按加班那天填。倍率选工作日 1.5、休息日 2、法定节假日 3，也可自定义</div>
 
       <div>
+        <div class="cost-fields" id="overtimeJobGroup" style="grid-template-columns:1fr; display:none">
+          <div class="field-group">
+            <label>记在哪份工作</label>
+            <select id="overtimeJobPicker" onchange="selectOvertimeJob(this.value)"></select>
+          </div>
+        </div>
         <div class="cost-fields" style="grid-template-columns:1fr">
           <div class="field-group">
             <label>时长单位</label>
@@ -625,9 +633,19 @@
         </div>
       </div>
     </div>
-    <div class="settings-card">
-      <h3>📋 工作参数</h3>
-      <div class="settings-grid">
+    <div class="settings-card" id="myJobsCard">
+      <h3>🗂️ 我的工作</h3>
+      <div class="desc">主业与副业并行记录，已结束的工作统一放在下方「历史工作」里</div>
+      <div class="job-actions">
+        <button type="button" class="btn btn-primary" onclick="event.stopPropagation(); openJobKindChooser()">＋ 添加工作</button>
+        <button type="button" class="btn btn-secondary" onclick="event.stopPropagation(); archiveCurrentJob()">归档当前工作</button>
+      </div>
+      <div class="job-list" id="myJobsList"></div>
+      <div class="job-editor" id="currentJobEditor">
+        <div class="job-editor-head">
+          <span>主工作参数</span>
+        </div>
+        <div class="settings-grid">
         <div class="field-group" style="grid-column:1/-1">
           <label>公司名称</label>
           <input type="text" id="companyName" maxlength="20" placeholder="例如：当前公司">
@@ -733,6 +751,54 @@
         <div class="field-group" style="grid-column:1/-1">
           <div class="field-hint" id="shiftTimeHint"></div>
         </div>
+        </div>
+      </div>
+      <div class="job-editor" id="sideJobEditor" style="display:none">
+        <div class="job-editor-head">
+          <span id="sideJobEditorTitle">副业参数</span>
+        </div>
+        <div class="settings-grid">
+          <div class="field-group" style="grid-column:1/-1">
+            <label>名称</label>
+            <input type="text" id="sideJobName" maxlength="20" placeholder="例如：周末摄影">
+          </div>
+          <div class="field-group" style="grid-column:1/-1">
+            <label>到手时薪 (¥/小时)</label>
+            <input type="number" id="sideJobRate" min="0.01" step="0.01" placeholder="例如：200">
+            <div class="field-hint">副业只按到手金额累加，不参与个税与社保测算</div>
+          </div>
+          <div class="field-group" style="grid-column:1/-1">
+            <label>休息制度</label>
+            <div class="seg-control" id="sideJobWorkMode">
+              <button type="button" class="seg-btn" data-mode="double" onclick="selectSideJobWorkMode('double')">双休</button>
+              <button type="button" class="seg-btn" data-mode="single" onclick="selectSideJobWorkMode('single')">单休</button>
+              <button type="button" class="seg-btn" data-mode="bigsmall" onclick="selectSideJobWorkMode('bigsmall')">大小周</button>
+              <button type="button" class="seg-btn" data-mode="custom" onclick="selectSideJobWorkMode('custom')">自定义</button>
+            </div>
+          </div>
+          <div class="field-group" id="sideJobBigSmallGroup" style="grid-column:1/-1; display:none">
+            <label>本周类型</label>
+            <div class="seg-control" id="sideJobBigSmallWeek">
+              <button type="button" class="seg-btn" data-week="big" onclick="selectSideJobBigSmallWeek('big')">双休周</button>
+              <button type="button" class="seg-btn" data-week="small" onclick="selectSideJobBigSmallWeek('small')">单休周</button>
+            </div>
+            <div class="field-hint">双休周与单休周每周交替</div>
+          </div>
+          <div class="field-group" id="sideJobDaysGroup" style="grid-column:1/-1; display:none">
+            <div class="field-hint" id="sideJobDaysHint">点击「自定义」按月选择上班日，每月分别保存</div>
+          </div>
+          <div class="field-group">
+            <label>开始时间</label>
+            <input type="text" id="sideJobStart" class="picker-input" data-picker="time" readonly placeholder="HH:MM" value="19:00">
+          </div>
+          <div class="field-group">
+            <label>结束时间</label>
+            <input type="text" id="sideJobEnd" class="picker-input" data-picker="time" readonly placeholder="HH:MM" value="22:00">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" onclick="saveSideJob()">保存副业</button>
+        </div>
       </div>
     </div>
     <div class="settings-card" id="taxCard">
@@ -810,7 +876,7 @@
             <button type="button" class="seg-btn" data-on="off" onclick="selectCommuteInHourly(false)">关闭</button>
           </div>
         </div>
-        <div class="field-group">
+        <div class="field-group" id="commuteModeGroup">
           <label>计时方式</label>
           <div class="seg-control" id="commuteInputMode">
             <button type="button" class="seg-btn" data-mode="total" onclick="selectCommuteInputMode('total')">合计</button>
@@ -832,6 +898,8 @@
         <div class="field-group" style="grid-column:1/-1">
           <div class="field-hint" id="commuteHint"></div>
         </div>
+        <!-- 副业通勤：有副业时按副业逐个展示，没有副业时为空 -->
+        <div id="sideCommuteList" style="grid-column:1/-1"></div>
       </div>
     </div>
     <div class="settings-card">
@@ -886,9 +954,8 @@
     <div class="settings-card">
       <h3>🗂️ 历史工作</h3>
       <div class="desc">记录跳槽前的工作，生命消耗大盘、时薪波动曲线与收入统计会自动按工作经历分段计算</div>
-      <div class="job-actions">
+      <div class="btn-row">
         <button type="button" class="btn btn-primary" onclick="event.stopPropagation(); addHistoryJob()">＋ 添加历史工作</button>
-        <button type="button" class="btn btn-secondary" onclick="event.stopPropagation(); archiveCurrentJob()">归档当前工作</button>
       </div>
       <div class="job-list" id="jobHistoryList"></div>
     </div>
@@ -1220,6 +1287,21 @@
       <h3><span id="ledgerCityTitle">选择城市</span> <button class="close" onclick="closeCityPicker()">×</button></h3>
       <input type="text" class="ledger-city-search" id="ledgerCitySearch" placeholder="搜索城市，例如：北京" oninput="renderCityPickerList(this.value)">
       <div class="ledger-city-list" id="ledgerCityList"></div>
+    </div>
+  </div>
+
+  <!-- 添加工作：选择类型 -->
+  <div class="modal-overlay" id="jobKindModal">
+    <div class="modal job-kind-modal">
+      <h3><span>添加工作</span> <button class="close" onclick="closeJobKindChooser()">×</button></h3>
+      <button type="button" class="job-kind-option" onclick="chooseAddSideJob()">
+        <span class="job-kind-title">副业工作</span>
+        <span class="job-kind-desc">与主业并行，按到手时薪累加，不参与个税和社保</span>
+      </button>
+      <button type="button" class="job-kind-option" onclick="chooseAddHistoryJob()">
+        <span class="job-kind-title">过往工作</span>
+        <span class="job-kind-desc">已经离职的经历，按任职时间段并入历史统计</span>
+      </button>
     </div>
   </div>
 
