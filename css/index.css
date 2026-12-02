@@ -338,6 +338,11 @@ body {
   user-select: text;
   -webkit-user-select: text;
 }
+.install-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin: -8px 0 16px;
+}
 .install-group + .install-group { margin-top: 18px; }
 .install-title {
   font-size: 14px;

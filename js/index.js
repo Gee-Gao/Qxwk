@@ -1791,7 +1791,7 @@ function renderMyJobs() {
   if (desc) {
     desc.textContent = sideJobs.length
       ? '主业与副业并行记录，已结束的工作统一放在下方「历史工作」里'
-      : '主业与副业并行记录，已结束的工作统一放在下方「历史工作」里；还没有副业，点击「添加工作 → 副业工作」录入一份并行工作。';
+      : '主业与副业可并行记录，点下方「添加工作」选择「副业工作」即可添加，已结束的工作会归入下方「历史工作」';
   }
   list.innerHTML = rows.join('');
   renderHistoryJobs();
