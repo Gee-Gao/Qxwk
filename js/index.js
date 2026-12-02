@@ -840,11 +840,34 @@ function defaultWorkDatesOfMonth(year, month) {
   return list;
 }
 
+// 有副业时，在弹窗标题旁标明当前编辑的是主业还是哪份副业，避免主副业日历混淆
+function updateCustomWorkdayTargetBadge() {
+  const badge = document.getElementById('customWorkdayTarget');
+  if (!badge) return;
+  if (!sideJobs.length) {
+    badge.style.display = 'none';
+    badge.textContent = '';
+    return;
+  }
+  let text;
+  if (customCalendarTarget === 'side') {
+    const input = document.getElementById('sideJobName');
+    const typed = input ? input.value.trim() : '';
+    const job = activeSideJobId ? sideJobs.find(j => j.id === activeSideJobId) : null;
+    text = `副业 · ${typed || (job && job.name) || '未命名副业'}`;
+  } else {
+    text = `主业 · ${settings.companyName || '当前工作'}`;
+  }
+  badge.textContent = text;
+  badge.style.display = '';
+}
+
 // 打开弹窗：默认本月，已保存过则带入，否则按双休预填
 function openCustomWorkdayModal() {
   customCalendarTarget = 'settings';
   customCalendarMonth = currentMonthKey();
   loadCustomCalendarDraft();
+  updateCustomWorkdayTargetBadge();
   renderCustomCalendar();
   document.getElementById('customWorkdayModal').classList.add('show');
 }
@@ -855,6 +878,7 @@ function openSideJobCalendar() {
   customCalendarTarget = 'side';
   customCalendarMonth = currentMonthKey();
   loadCustomCalendarDraft();
+  updateCustomWorkdayTargetBadge();
   renderCustomCalendar();
   document.getElementById('customWorkdayModal').classList.add('show');
 }
@@ -1734,16 +1758,18 @@ function renderMyJobs() {
   if (!list) return;
   const rows = [];
 
-  // 主工作：参数区默认展示主工作
-  rows.push(`<div class="job-item${activeJobEditor === 'main' ? ' active' : ''}" role="button" tabindex="0" onclick="event.stopPropagation(); selectMainJobEditor()">
-    <div class="job-item-main">
-      <div class="job-item-name">${escapeLedgerText(settings.companyName || '当前工作')}</div>
-      <div class="job-item-meta">主业 · ${jobSalarySummary(settings)} · ${mainJobShiftSummary(settings)}</div>
-    </div>
-    <div class="job-side">
-      <span class="job-tag job-tag-accent">主业</span>
-    </div>
-  </div>`);
+  // 主工作：有副业时才展示这一行用于主副切换；没有副业时下方参数区即为主工作
+  if (sideJobs.length) {
+    rows.push(`<div class="job-item${activeJobEditor === 'main' ? ' active' : ''}" role="button" tabindex="0" onclick="event.stopPropagation(); selectMainJobEditor()">
+      <div class="job-item-main">
+        <div class="job-item-name">${escapeLedgerText(settings.companyName || '当前工作')}</div>
+        <div class="job-item-meta">主业 · ${jobSalarySummary(settings)} · ${mainJobShiftSummary(settings)}</div>
+      </div>
+      <div class="job-side">
+        <span class="job-tag job-tag-accent">主业</span>
+      </div>
+    </div>`);
+  }
 
   // 副业：点击后参数区切换为该副业的表单
   sideJobs.forEach(job => {
@@ -1760,8 +1786,12 @@ function renderMyJobs() {
     </div>`);
   });
 
-  if (!sideJobs.length) {
-    rows.push('<div class="job-empty">还没有副业。点击「添加工作 → 副业工作」录入一份并行工作。</div>');
+  // 没有副业时把「添加副业」的引导合并到卡片顶部说明，列表区域不再单独占位
+  const desc = document.getElementById('myJobsDesc');
+  if (desc) {
+    desc.textContent = sideJobs.length
+      ? '主业与副业并行记录，已结束的工作统一放在下方「历史工作」里'
+      : '主业与副业并行记录，已结束的工作统一放在下方「历史工作」里；还没有副业，点击「添加工作 → 副业工作」录入一份并行工作。';
   }
   list.innerHTML = rows.join('');
   renderHistoryJobs();

@@ -635,7 +635,7 @@
     </div>
     <div class="settings-card" id="myJobsCard">
       <h3>🗂️ 我的工作</h3>
-      <div class="desc">主业与副业并行记录，已结束的工作统一放在下方「历史工作」里</div>
+      <div class="desc" id="myJobsDesc">主业与副业并行记录，已结束的工作统一放在下方「历史工作」里</div>
       <div class="job-actions">
         <button type="button" class="btn btn-primary" onclick="event.stopPropagation(); openJobKindChooser()">＋ 添加工作</button>
         <button type="button" class="btn btn-secondary" onclick="event.stopPropagation(); archiveCurrentJob()">归档当前工作</button>
@@ -1034,7 +1034,7 @@
   <!-- 自定义工作日弹窗 -->
   <div class="modal-overlay" id="customWorkdayModal">
     <div class="modal">
-      <h3><span>自定义工作日</span> <button class="close" onclick="closeCustomWorkdayModal()">×</button></h3>
+      <h3 class="custom-workday-head"><span class="custom-workday-head-main"><span>自定义工作日</span><button class="close" onclick="closeCustomWorkdayModal()">×</button></span><span class="cal-target-badge" id="customWorkdayTarget" style="display:none"></span></h3>
       <div style="font-size:12px;color:var(--text-dim);line-height:1.5;margin-bottom:12px">
         点击日期切换上班 / 休息，默认按双休预填。可用上方箭头切换月份，补录以前的工作日；各月日历分别保存，互不影响。
       </div>

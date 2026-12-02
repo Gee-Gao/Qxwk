@@ -880,6 +880,31 @@ body {
   color: var(--text);
   margin-bottom: 10px;
 }
+/* 主副业日历标识：实心徽章单独放在标题下方，宽度随文字 */
+.modal h3.custom-workday-head {
+  display: block;
+}
+.custom-workday-head-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.custom-workday-head-main > span:first-child {
+  white-space: nowrap;
+}
+.cal-target-badge {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #000;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 .cal-nav-btn {
   width: 30px;
   height: 30px;
