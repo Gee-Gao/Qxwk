@@ -152,13 +152,15 @@
         <div class="deduct-row"><span class="lbl">公积金个人</span><span class="val" id="monthTaxFund">¥0.00</span></div>
         <div class="deduct-row"><span class="lbl">个税（当月）</span><span class="val" id="monthTaxTax">¥0.00</span></div>
         <div class="deduct-row"><span class="lbl">个税（累计已缴）</span><span class="val" id="monthTaxCum">¥0.00</span></div>
-        <div class="deduct-row total"><span class="lbl">实发工资</span><span class="val" id="monthTaxNet">¥0.00</span></div>
+        <div class="deduct-row" id="monthTaxMainRow" style="display:none"><span class="lbl">主业实发</span><span class="val" id="monthTaxMainNet">¥0.00</span></div>
+        <div class="deduct-row" id="monthTaxSideRow" style="display:none"><span class="lbl">副业实发</span><span class="val" id="monthTaxSide">¥0.00</span></div>
+        <div class="deduct-row total"><span class="lbl" id="monthTaxNetLabel">实发工资</span><span class="val" id="monthTaxNet">¥0.00</span></div>
       </div>
 
       <div class="stats-card">
         <span class="mode-badge" id="hourlyModeBadge">税前</span>
         <h3>时薪波动曲线</h3>
-        <div class="desc">每个点代表当月平均时薪：当月薪资（按当前工资口径）÷（每日计时工时 × 当月工作日数）；同月跨两段工作时按工作日加权，空档月显示为 0。</div>
+        <div class="desc" id="hourlyTrendDesc">每个点代表当月平均时薪：当月薪资（按当前工资口径）÷（每日计时工时 × 当月工作日数）；同月跨两段工作时按工作日加权，空档月显示为 0。</div>
         <div class="hourly-trend-head">
           <div class="hourly-trend-now">
             <span class="hourly-trend-val" id="hourlyTrendNow">¥0.00</span>
@@ -763,11 +765,6 @@
             <input type="text" id="sideJobName" maxlength="20" placeholder="例如：周末摄影">
           </div>
           <div class="field-group" style="grid-column:1/-1">
-            <label>到手时薪 (¥/小时)</label>
-            <input type="number" id="sideJobRate" min="0.01" step="0.01" placeholder="例如：200">
-            <div class="field-hint">副业只按到手金额累加，不参与个税与社保测算</div>
-          </div>
-          <div class="field-group" style="grid-column:1/-1">
             <label>休息制度</label>
             <div class="seg-control" id="sideJobWorkMode">
               <button type="button" class="seg-btn" data-mode="double" onclick="selectSideJobWorkMode('double')">双休</button>
@@ -775,6 +772,16 @@
               <button type="button" class="seg-btn" data-mode="bigsmall" onclick="selectSideJobWorkMode('bigsmall')">大小周</button>
               <button type="button" class="seg-btn" data-mode="custom" onclick="selectSideJobWorkMode('custom')">自定义</button>
             </div>
+          </div>
+          <div class="field-group">
+            <label>开始日期</label>
+            <input type="text" id="sideJobStartDate" class="picker-input" data-picker="date" readonly placeholder="YYYY/MM/DD">
+            <div class="field-hint">必填，早于这天不计副业收益</div>
+          </div>
+          <div class="field-group">
+            <label>到手时薪 (¥/小时)</label>
+            <input type="number" id="sideJobRate" min="0.01" step="0.01" placeholder="例如：200">
+            <div class="field-hint">只按到手金额累加，不参与个税与社保</div>
           </div>
           <div class="field-group" id="sideJobBigSmallGroup" style="grid-column:1/-1; display:none">
             <label>本周类型</label>
@@ -1633,7 +1640,8 @@
         <div class="calendar-grid picker-grid" id="pickerGrid"></div>
         <div class="picker-quick">
           <button type="button" class="btn btn-secondary" onclick="pickToday()">今天</button>
-          <button type="button" class="btn btn-secondary" onclick="clearPicker()">清除</button>
+          <button type="button" class="btn btn-secondary" id="pickerMonthStart" onclick="pickMonthStart()">月初</button>
+          <button type="button" class="btn btn-secondary" id="pickerMonthEnd" onclick="pickMonthEnd()">月末</button>
         </div>
       </div>
 
